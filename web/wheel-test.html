@@ -54,7 +54,8 @@
           <line x1="0" y1="-92" x2="0" y2="-68" stroke="#f60" stroke-width="12" />
         </g>
       </svg>
-      Steering: <output id="steer">–</output>
+      Steering: <output id="steer">–</output> &nbsp; Raw: <output id="raw">–</output>
+      <span class="note">(use raw to set the calibration in code.py)</span>
     </div>
 
     <div class="row">
@@ -174,6 +175,7 @@
         }
         $("good").textContent = ++good;
         if ("steer" in message) showSteering(message.steer);
+        if ("raw" in message) $("raw").textContent = message.raw;
       }
 
       function showSteering(steer) {

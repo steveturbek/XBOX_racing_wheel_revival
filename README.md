@@ -17,6 +17,11 @@ Control logic via **Raspberry Pi Pico** (RP2040) running CircuitPython, talking 
 
 ## Log
 
+- **Steering pot on the Pico** (Dupont jumpers, GP26): raw full left 4032, center 31735, full right 59790. Nearly symmetric (27,703 counts left of center, 28,055 right). Calibration in `code.py` sets the ends slightly inside these so full lock always reads ±1000
+- **12V supply on hand**: Netgear AD2067F10, 12V 2.5A. Enough for the motor (stall under 1A). Polarity checked: +12.19V with no load, red wire positive (the L298N may have no reverse-polarity protection). First motor tests on the bench supply (12V, 1A limit); switch to the Netgear once the wiring is proven. An 8V 0.225A adapter is too weak except for gentle tests
+- **FFB motor measured**: 27–29Ω on the multimeter, but on the bench supply (0.5A limit) the stalled motor pulled the supply down to 7V at 0.5A, so it's about 14Ω in practice. Stall current at 12V is about 0.7–0.85A, still well under the L298N's and JST PH's ~2A. The L298N is enough; use a 12V adapter rated 1.5A or more. Unknown: the motor's rated voltage, so check its temperature during long full-force holds
+- **FFB feel on the bench**: 6V firm but gentle, 9V pretty strong, 12V stronger. Through the L298N (max ~10V), `MAX_POWER` 0.6 ≈ the 6V feel and 0.9 ≈ the 9V feel. Full force in short bursts; long holds nearer 0.6 to limit motor heat
+- **Steering pot measured** at its plug. Red to black (the ends): 10.06kΩ. Black to yellow (the wiper): full left ~0.83kΩ, 90° left 2kΩ, center 5.5kΩ, 90° right 10kΩ, full right unstable (13–22kΩ and OL). Readings above 10kΩ meant the wiper was losing contact at the right end. **After cleaning** with isopropyl alcohol (per the iFixit guide): full left 0.8kΩ to full right 9.4kΩ, inside the track with margin at both ends. Wiring: red → 3V3, black → AGND, yellow → GP26. The firmware takes the middle of 5 readings and treats anything past the calibrated ends as full lock
 - added added adafruit-circuitpython-raspberry_pi_pico-en_US-11.0.0.uf2
 - Original Pico (RP2040, silkscreen "©2020", no wireless). Verified working: BOOTSEL mounts the `RPI-RP2` drive (UF2 Bootloader v3.0) and the official blink UF2 runs
 - **Why the Pico**: it's the only board on hand with native USB, which is required to show up as a USB gamepad. The others (Uno R3, Nano clone, ESP8266, ESP32) only have USB-to-serial chips
@@ -27,23 +32,29 @@ Control logic via **Raspberry Pi Pico** (RP2040) running CircuitPython, talking 
 
 ### Pin plan
 
-| Signal                      | Pico pin                                        |
+| Signal                      | Connects to                                     |
 | --------------------------- | ----------------------------------------------- |
-| Steering pot wiper          | GP26 / ADC0 (pin 31)                            |
+| Steering pot wiper (yellow) | GP26 / ADC0 (pin 31)                            |
 | Gas pedal wiper             | GP27 / ADC1 (pin 32)                            |
 | Brake pedal wiper           | GP28 / ADC2 (pin 34)                            |
-| Pot high ends               | 3V3(OUT) (pin 36)                               |
-| Pot low ends                | AGND (pin 33)                                   |
+| Pot high ends (steering: red) | 3V3(OUT) (pin 36)                             |
+| Pot low ends (steering: black) | AGND (pin 33)                                |
 | Buttons                     | any free GPIO, other side to GND, `Pull.UP`     |
 | L298N ENA (FFB force)       | GP13 (pin 17), PWM; remove the ENA jumper       |
 | L298N IN1 / IN2 (direction) | GP14 (pin 19) / GP15 (pin 20)                   |
 | L298N GND                   | Pico GND (pin 18), shared with the 12V supply − |
+| FFB motor power wires       | L298N OUT1 / OUT2                               |
+| FFB motor case (green wire) | L298N GND, not the Pico's AGND                  |
 | Rumble motors               | TBD                                             |
 | Onboard LED                 | GP25                                            |
 
 The three pots use all three usable analog pins, so there's no spare. Anything else analog (e.g. motor current sensing) would need an external ADC.
 
+Optional 100kΩ resistor from GP26 to 3V3: if the steering pot's wiper loses contact at the right end, the reading goes to full right instead of random noise.
+
 Leave the L298N's 5V terminal unconnected; the Pico is powered over USB. Set PWM to 20kHz so the motor doesn't whine.
+
+Power switch goes on the red (+12V) wire, never the ground: the ground is shared with the USB-powered Pico, so cutting it can push motor current through the Pico. Use a switch rated for DC (12V, 3A+). It doubles as a hardware motor kill switch that doesn't depend on the code.
 
 ## Wheel ↔ browser messages (Web Serial)
 
@@ -63,6 +74,7 @@ Same pattern as the [Tangible Submarine](https://github.com/steveturbek/Tangible
 - Motor off if no command arrives for 200ms
 - A maximum-power cap in `code.py`, starting around 30%
 - No force further into an end stop when the steering is near either end
+- **Zero force means coast**: the motor is switched off (ENA low), so the wheel turns freely apart from gear friction. The motor is geared to the wheel, so turning the wheel spins the motor. The alternative, brake (IN1 and IN2 both low with ENA on), connects the motor's wires together so it resists turning, more strongly the faster you turn. Brake is a possible later effect (e.g. a heavier wheel at low speed), never the safe "off" state
 
 ## Original hardware facts
 
