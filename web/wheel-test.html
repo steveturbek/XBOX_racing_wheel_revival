@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Wheel test</title>
+    <style>
+      body {
+        font-family: system-ui, sans-serif;
+        background: #111;
+        color: #eee;
+        margin: 2rem;
+        max-width: 40rem;
+      }
+      button {
+        font-size: 1rem;
+        padding: 0.5rem 1rem;
+      }
+      .row {
+        margin: 1.5rem 0;
+      }
+      .note {
+        color: #999;
+      }
+      output {
+        font-variant-numeric: tabular-nums;
+      }
+      #wheel {
+        width: 200px;
+        height: 200px;
+        display: block;
+      }
+      input[type="range"] {
+        width: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Wheel test</h1>
+    <p class="note">
+      Open in Chrome. Click Connect and pick the Pico port with the <strong>higher number</strong> (e.g. cu.usbmodem1103), which
+      is the data port. Chrome remembers the choice; if you pick the console port, the page notices and asks again.
+    </p>
+
+    <div class="row">
+      <button id="connect">Connect wheel</button>
+      <span id="status" class="note">Not connected</span>
+    </div>
+
+    <div class="row">
+      <svg id="wheel" viewBox="-100 -100 200 200">
+        <g id="wheel-turn">
+          <circle r="80" fill="none" stroke="#eee" stroke-width="12" />
+          <line x1="-80" y1="0" x2="80" y2="0" stroke="#eee" stroke-width="8" />
+          <line x1="0" y1="-92" x2="0" y2="-68" stroke="#f60" stroke-width="12" />
+        </g>
+      </svg>
+      Steering: <output id="steer">–</output>
+    </div>
+
+    <div class="row">
+      <label for="force">Force sent to the Pico (the onboard LED shows its strength)</label>
+      <input id="force" type="range" min="-1000" max="1000" value="0" />
+      <output id="force-value">0</output>
+      <button id="zero">Zero</button>
+      <p>
+        <label><input id="sending" type="checkbox" checked /> Keep sending</label>
+        <span class="note">Untick to test the watchdog: the LED should go off within 0.2 seconds.</span>
+      </p>
+    </div>
+
+    <p class="note">Messages: <output id="good">0</output> received, <output id="bad">0</output> dropped</p>
+
+    <script>
+      // Messages are one JSON object per line (see README "Wheel ↔ browser messages")
+      //   Pico -> browser: {"steer":-412}
+      //   browser -> Pico: {"force":-300}
+
+      const STEER_DEGREES = 135; // the real wheel turns about 270°, so ±135° on screen
+      const SEND_EVERY_MS = 50; // the Pico stops the motor after 200ms without a command
+
+      const $ = (id) => document.getElementById(id);
+      let port, reader, writer;
+      let good = 0;
+      let bad = 0;
+
+      window.addEventListener("load", autoConnect);
+      $("connect").addEventListener("click", connect);
+      $("force").addEventListener("input", () => ($("force-value").textContent = $("force").value));
+      $("zero").addEventListener("click", () => {
+        $("force").value = 0;
+        $("force-value").textContent = 0;
+      });
+      setInterval(sendForce, SEND_EVERY_MS);
+
+      // Reopen the port picked last time, without asking (same idea as the submarine's autoConnectToMicrobit)
+      async function autoConnect() {
+        if (!("serial" in navigator)) return;
+        const ports = await navigator.serial.getPorts();
+        if (ports.length > 0) openPort(ports[0]);
+      }
+
+      async function connect() {
+        if (!("serial" in navigator)) {
+          $("status").textContent = "Web Serial needs Chrome";
+          return;
+        }
+        try {
+          // 0x239A is the USB vendor ID CircuitPython uses; the filter hides unrelated ports
+          const picked = await navigator.serial.requestPort({ filters: [{ usbVendorId: 0x239a }] });
+          await openPort(picked);
+        } catch (error) {
+          $("status").textContent = error.message;
+        }
+      }
+
+      async function openPort(picked) {
+        try {
+          port = picked;
+          await port.open({ baudRate: 115200 }); // USB serial ignores the speed, but Chrome requires one
+          writer = port.writable.getWriter();
+          $("status").textContent = "Connected";
+          $("connect").disabled = true;
+          readLines();
+          setTimeout(checkForMessages, 3000);
+        } catch (error) {
+          $("status").textContent = error.message;
+        }
+      }
+
+      // The console port never sends wheel messages. If that's the one open, close it and
+      // forget it, so Chrome doesn't reopen it next time
+      async function checkForMessages() {
+        if (good > 0) return;
+        try {
+          await reader.cancel();
+          reader.releaseLock();
+          writer.releaseLock();
+          writer = null;
+          await port.close();
+          await port.forget();
+        } catch {}
+        $("status").textContent = "That was the console port. Click Connect and pick the other Pico port.";
+        $("connect").disabled = false;
+      }
+
+      async function readLines() {
+        reader = port.readable.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        try {
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const lines = buffer.split("\n");
+            buffer = lines.pop(); // keep the incomplete last line for next time
+            for (const line of lines) handleLine(line);
+          }
+        } catch (error) {
+          $("status").textContent = "Disconnected: " + error.message + ". Reload to reconnect.";
+          writer = null;
+        } finally {
+          reader.releaseLock();
+        }
+      }
+
+      function handleLine(line) {
+        let message;
+        try {
+          message = JSON.parse(line);
+        } catch {
+          $("bad").textContent = ++bad; // cut-off or garbled line: drop it
+          return;
+        }
+        $("good").textContent = ++good;
+        if ("steer" in message) showSteering(message.steer);
+      }
+
+      function showSteering(steer) {
+        $("steer").textContent = steer;
+        $("wheel-turn").setAttribute("transform", `rotate(${(steer / 1000) * STEER_DEGREES})`);
+      }
+
+      async function sendForce() {
+        // Only send once wheel messages have arrived, so commands never go to the console port
+        if (!writer || good === 0 || !$("sending").checked) return;
+        const message = JSON.stringify({ force: Number($("force").value) }) + "\n";
+        try {
+          await writer.write(new TextEncoder().encode(message));
+        } catch {
+          writer = null; // port closed
+        }
+      }
+    </script>
+  </body>
+</html>

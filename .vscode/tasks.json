@@ -1,0 +1,13 @@
+{
+  // Cmd+Shift+B copies the firmware to the Pico
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Sync firmware to Pico",
+      "type": "shell",
+      "command": "${workspaceFolder}/firmware/sync.sh",
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": []
+    }
+  ]
+}
