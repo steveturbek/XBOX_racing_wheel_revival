@@ -65,13 +65,30 @@
     </div>
 
     <div class="row wheel-only">
-      <label for="force">Force sent to the Pico (right pulls the wheel right; the onboard LED shows motor power)</label>
-      <input id="force" type="range" min="-1000" max="1000" value="0" />
+      <label for="force">Constant force (right pulls the wheel right)</label>
+      <input id="force" type="range" min="-300" max="300" value="0" />
       <button id="zero">Zero</button>
       <output id="force-value">0</output>
+
       <p>
-        <label><input id="sending" type="checkbox" checked /> Keep sending</label>
-        <span class="note">Untick to test the watchdog: the motor and LED should stop within 0.2 seconds.</span>
+        <label for="spring"
+          >Centering spring: pulls toward center, harder the further the wheel turns (100% reaches full force at full lock, 300% a third of the way
+          there)</label
+        >
+        <input id="spring" type="range" min="0" max="300" value="0" />
+        <output id="spring-value">0</output>%
+      </p>
+
+      <p>
+        Force sent: <output id="sent">0</output>
+        <span class="note"
+          >(constant + spring. The Pico gives any non-zero force at least MIN_POWER, to get past gear friction; the onboard LED shows motor power)</span
+        >
+      </p>
+
+      <p>
+        <label><input id="sending" type="checkbox" checked /></label>
+        <span class="note">Untick to test autostop: the motor and LED should stop within 0.2 seconds.</span>
       </p>
 
       <p class="note">
@@ -87,16 +104,20 @@
       //   browser -> Pico: {"force":-300}
 
       const STEER_DEGREES = 135; // the real wheel turns about 270°, so ±135° on screen
-      const SEND_EVERY_MS = 50; // the Pico stops the motor after 200ms without a command
+      // The spring reacts to steering, so send often. The Pico stops the motor after 200ms without a command
+      const SEND_EVERY_MS = 20;
 
       const $ = (id) => document.getElementById(id);
       let port, reader, writer, reading;
       let good = 0;
       let bad = 0;
+      let steer = 0; // latest steering from the Pico, -1000 to 1000
 
       window.addEventListener("load", autoConnect);
       $("connect").addEventListener("click", connect);
-      $("force").addEventListener("input", () => ($("force-value").textContent = $("force").value));
+      for (const id of ["force", "spring"]) {
+        $(id).addEventListener("input", () => ($(id + "-value").textContent = $(id).value));
+      }
       $("zero").addEventListener("click", () => {
         $("force").value = 0;
         $("force-value").textContent = 0;
@@ -202,15 +223,24 @@
         if ("raw" in message) $("raw").textContent = message.raw;
       }
 
-      function showSteering(steer) {
+      function showSteering(value) {
+        steer = value;
         $("steer").textContent = steer;
         $("wheel-turn").setAttribute("transform", `rotate(${(steer / 1000) * STEER_DEGREES})`);
       }
 
+      // Effects add up, as in game force feedback: constant force + centering spring
+      function computeForce() {
+        const spring = (-steer * Number($("spring").value)) / 100; // pull back in proportion to distance from center
+        return Math.round(Math.max(-1000, Math.min(1000, Number($("force").value) + spring)));
+      }
+
       async function sendForce() {
+        const force = computeForce();
+        $("sent").textContent = force;
         // Only send once wheel messages have arrived, so commands never go to the console port
         if (!writer || good === 0 || !$("sending").checked) return;
-        const message = JSON.stringify({ force: Number($("force").value) }) + "\n";
+        const message = JSON.stringify({ force }) + "\n";
         try {
           await writer.write(new TextEncoder().encode(message));
         } catch {

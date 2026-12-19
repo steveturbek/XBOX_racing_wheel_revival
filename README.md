@@ -17,6 +17,9 @@ Control logic via **Raspberry Pi Pico** (RP2040) running CircuitPython, talking 
 
 ## Log
 
+- **Switched to the Netgear 12V 2.5A adapter**, with the inline switch on the red wire as kill switch. The spring feels much stronger than on the bench supply, likely because the bench supply's 1A limit was capping the current at 300% spring. Check motor heat after longer sessions
+- **Centering spring** on the test page: force = −steer × strength, added to the constant force, then raised to a minimum force. Spring 100%, minimum force 0: from full lock the wheel returns only to steering −400 (from the left) and +450 (from the right), where the spring's force (400–450) no longer overcomes friction. That's higher than the 330 the fade test suggested, so friction varies with direction and position. With minimum force 400 and spring 44%: from the left the wheel creeps back to center; from the right it stops at steering 120, where the force sent is 400 + 53 × 0.6 ≈ 432. At spring 100% it reaches center from both sides. The right side needs more force, about 450. **Minimum force 450**: at spring 44% the wheel reaches center from both sides
+- **More power, minimum moved to the Pico**: the spring felt weak even at 300% (full force a third of the way to full lock), so `MAX_POWER` went from 0.6 to 0.9. The minimum force was set on the test page in force units, so it would have changed with `MAX_POWER`. It now lives in `code.py` as `MIN_POWER` 0.27 (the 450 found above × 0.6): any non-zero force gets MIN_POWER to MAX_POWER. The end fade applies after it, so the wheel still stops short of the end stops. At spring 117%: better strength and feel, the same both ways; the bench supply read 0.8A while holding against it (1A limit). At 300%: feels good, 0.9A
 - **Steering noise**: with the wheel still, steering kept changing. Two fixes in `code.py`: GP23 (`board.SMPS_MODE`) high, which switches the Pico's 3.3V regulator to its lower-ripple mode (from the Pico datasheet), and each reading is now the average of 16 samples with the 4 highest and 4 lowest dropped. Now steady within about ±1–3 (1 steering unit ≈ 28 raw counts; the ADC's smallest step is 16)
 - **Chrome remembers the Pico as one device**: after picking one of its two serial ports, `getPorts()` returns both, and `forget()` on one drops permission for both, closing the open one ("The device has been lost"). Likely because both ports share the Pico's USB IDs and serial number (observed, not documented). The test page never calls `forget()`; on load it tries each remembered port and keeps the one that sends wheel messages
 - **Breakaway and fade stop** (`MAX_POWER` 0.6): the wheel starts moving at force 400. At full slider it stops at steering about 950, where the faded force is 1000 × 50/150 ≈ 330. So it takes 400 to start and about 330 to keep going: static friction is higher than sliding friction. Terms under [Force terms](#force-terms)
@@ -63,7 +66,7 @@ Leave the L298N's 5V terminal unconnected; the Pico is powered over USB. Set PWM
 
 L298N jumpers: keep the jumper labeled "onboard 5V enable" (the 5V regulator), which powers the L298N's own logic from the 12V. Remove only the ENA jumper. Its two pins are 5V and ENA. On this board the pin nearer the edge is ENA (GP13 goes here) and the inner pin is 5V, checked with continuity to the 5V screw terminal. On another board, check the same way before connecting GP13 (power off, continuity mode: the pin that beeps to the 5V terminal is 5V). 5V on a Pico pin can damage it.
 
-Power switch goes on the red (+12V) wire, never the ground: the ground is shared with the USB-powered Pico, so cutting it can push motor current through the Pico. Use a switch rated for DC (12V, 3A+). It doubles as a hardware motor kill switch that doesn't depend on the code.
+Power switch goes on the red (+12V) wire, never the ground: the ground is shared with the USB-powered Pico, so cutting it can push motor current through the Pico. Use a switch rated for DC (12V, 3A+). It doubles as a hardware motor kill switch that doesn't depend on the code. Installed: an inline switch on the red wire of the 12V supply's lead.
 
 ## Wheel ↔ browser messages (Web Serial)
 
@@ -81,7 +84,7 @@ Same pattern as the [Tangible Submarine](https://github.com/steveturbek/Tangible
 **Safety lives on the Pico, not the browser**, because a crashed tab can't be trusted to stop a motor:
 
 - Motor off if no command arrives for 200ms
-- A maximum-power cap in `code.py`, starting around 30%
+- A maximum-power cap, `MAX_POWER` in `code.py`: started at 0.3, now 0.9
 - Force toward an end fades to zero over the last 15% of travel, so the motor never drives the wheel into its end stop. A hard cutoff at one point would make the wheel buzz there
 - **Zero force means coast**: the motor is switched off (ENA low), so the wheel turns freely apart from gear friction. The motor is geared to the wheel, so turning the wheel spins the motor. The alternative, brake (IN1 and IN2 both low with ENA on), connects the motor's wires together so it resists turning, more strongly the faster you turn. Brake is a possible later effect (e.g. a heavier wheel at low speed), never the safe "off" state
 
@@ -92,12 +95,13 @@ Force is the value the slider or game sends, −1000 to 1000. Power is force × 
 | Term              | Meaning                                                                                        | Value                   |
 | ----------------- | ---------------------------------------------------------------------------------------------- | ----------------------- |
 | Breakaway force   | Least force that starts the wheel moving from rest (static friction)                           | 400 (power 0.24)        |
-| Keep-moving force | Least force that keeps a turning wheel moving (sliding friction); always lower than breakaway  | about 330 (power 0.20)  |
+| Keep-moving force | Least force that keeps a turning wheel moving (sliding friction); lower than breakaway at the same spot | about 330–450 (power 0.20–0.27); varies by test, see Log |
+| Minimum power     | Any non-zero force gets at least this, so small effects get past friction; full force still gets `MAX_POWER` | `MIN_POWER` 0.27 in `code.py` (force 450 at `MAX_POWER` 0.6): centers from both sides |
 | Fade start        | Steering position where force toward an end starts fading                                     | 850 (`END_FADE_START`)  |
 | Fade stop         | Steering position where the faded force drops below the keep-moving force and the wheel stops  | about 950               |
 | End stop          | The wheel's mechanical limit                                                                   | ±1000                   |
 
-Note breakaway and keep-moving as power, since their force values change with `MAX_POWER`. The game will add a minimum force near these, so gentle effects get past the friction.
+Note breakaway and keep-moving as power, since their force values change with `MAX_POWER`. The minimum force sits just above the highest keep-moving force, so the wheel keeps moving everywhere.
 
 ## Original hardware facts
 

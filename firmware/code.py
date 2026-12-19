@@ -26,8 +26,13 @@ WATCHDOG_MS = 200  # motor off if no force command arrives for this long
 # Cap on motor power, 0 to 1. The motor draws under 1A when stalled, so this limits
 # force and motor heat, not current. Through the L298N, power x 10 is roughly the volts.
 # Bench feel: 0.3 = very gentle, 0.6 = firm but gentle, 0.9 = strong.
-# Start low; raise once the wheel's pull feels safe
-MAX_POWER = 0.6
+# 0.9 because the centering spring felt weak at 0.6. Check motor heat during long holds
+MAX_POWER = 0.9
+# Least power that keeps the wheel moving against its gear friction, from the centering
+# spring test (see README "Force terms"). Any non-zero force gets at least this, so small
+# effects aren't lost in the friction; full force still gets MAX_POWER. A fact about this
+# wheel, like the steering calibration, so it lives here rather than in the game
+MIN_POWER = 0.27
 # Positive force should pull the wheel right. If it pulls left, set this to True
 # (same as swapping the motor wires on OUT1 and OUT2)
 MOTOR_REVERSED = False
@@ -108,16 +113,21 @@ def apply_force():
     push = force
     if now_ms() - last_command_ms > WATCHDOG_MS:
         push = 0  # watchdog: the browser went quiet, motor off
-    # Near an end, fade out force that pushes further toward that end
+    if push == 0:
+        power = 0
+    else:
+        # Force 1 to 1000 becomes power MIN_POWER to MAX_POWER
+        power = MIN_POWER + abs(push) / 1000 * (MAX_POWER - MIN_POWER)
+    # Near an end, fade out power that pushes further toward that end. After the minimum,
+    # so the power can drop below the friction and the wheel stops short of the end stop
     if push > 0 and steer > END_FADE_START:
-        push = push * (1000 - steer) / (1000 - END_FADE_START)
+        power = power * (1000 - steer) / (1000 - END_FADE_START)
     elif push < 0 and steer < -END_FADE_START:
-        push = push * (1000 + steer) / (1000 - END_FADE_START)
+        power = power * (1000 + steer) / (1000 - END_FADE_START)
 
     to_right = push > 0
     if MOTOR_REVERSED:
         to_right = not to_right
-    power = abs(push) / 1000 * MAX_POWER
     duty = int(power * 65535)
     # Zero force means coast: ENA low switches the L298N's outputs off
     motor_enable.value = duty > 0
