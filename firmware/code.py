@@ -68,6 +68,12 @@ led = pwmio.PWMOut(board.LED, frequency=20000, duty_cycle=0)
 
 steering_pot = analogio.AnalogIn(board.GP26)
 
+# The Pico's 3.3V regulator saves power at light load (PFM mode), but its ripple shows up as
+# ADC noise. Pulling GP23 (SMPS_MODE) high switches it to PWM mode: less ripple, steadier
+# readings, slightly more power. From the Pico datasheet
+smps_mode = digitalio.DigitalInOut(board.SMPS_MODE)
+smps_mode.switch_to_output(value=True)
+
 steer = 0  # latest steering, -1000 to 1000
 raw = 0  # latest raw pot reading
 force = 0  # last force command from the browser, -1000 to 1000
@@ -121,9 +127,11 @@ def apply_force():
 
 
 def read_raw_steering():
-    """Middle of 5 readings: throws away the spikes a dirty pot produces."""
-    readings = sorted(steering_pot.value for _ in range(5))
-    return readings[2]
+    """Average of 16 readings, dropping the 4 highest and 4 lowest. Dropping them throws away
+    the spikes a dirty pot produces; averaging the other 8 smooths out ADC noise."""
+    readings = sorted(steering_pot.value for _ in range(16))
+    middle = readings[4:12]
+    return sum(middle) // len(middle)
 
 
 def remap_with_center(raw, left, center, right):

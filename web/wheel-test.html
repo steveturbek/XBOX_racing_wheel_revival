@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8" />
@@ -32,13 +32,20 @@
       input[type="range"] {
         width: 100%;
       }
+      /* body gets class "connected" while wheel messages arrive */
+      body:not(.connected) .wheel-only {
+        display: none;
+      }
+      body.connected .setup-only {
+        display: none;
+      }
     </style>
   </head>
   <body>
     <h1>Wheel test</h1>
-    <p class="note">
-      Open in Chrome. Click Connect and pick the Pico port with the <strong>higher number</strong> (e.g. cu.usbmodem1103), which
-      is the data port. Chrome remembers the choice; if you pick the console port, the page notices and asks again.
+    <p class="note setup-only">
+      Open in Chrome. Click Connect and pick the Pico port with the <strong>higher number</strong> (e.g. cu.usbmodem1103), which is the data port. Chrome
+      remembers the choice; if you pick the console port, the page notices and asks again.
     </p>
 
     <div class="row">
@@ -46,7 +53,7 @@
       <span id="status" class="note">Not connected</span>
     </div>
 
-    <div class="row">
+    <div class="row wheel-only">
       <svg id="wheel" viewBox="-100 -100 200 200">
         <g id="wheel-turn">
           <circle r="80" fill="none" stroke="#eee" stroke-width="12" />
@@ -54,23 +61,26 @@
           <line x1="0" y1="-92" x2="0" y2="-68" stroke="#f60" stroke-width="12" />
         </g>
       </svg>
-      Steering: <output id="steer">–</output> &nbsp; Raw: <output id="raw">–</output>
-      <span class="note">(use raw to set the calibration in code.py)</span>
+      Steering: <output id="steer">–</output>
     </div>
 
-    <div class="row">
+    <div class="row wheel-only">
       <label for="force">Force sent to the Pico (right pulls the wheel right; the onboard LED shows motor power)</label>
       <input id="force" type="range" min="-1000" max="1000" value="0" />
-      <output id="force-value">0</output>
       <button id="zero">Zero</button>
+      <output id="force-value">0</output>
       <p>
         <label><input id="sending" type="checkbox" checked /> Keep sending</label>
         <span class="note">Untick to test the watchdog: the motor and LED should stop within 0.2 seconds.</span>
       </p>
+
+      <p class="note">
+        Messages: <output id="good">0</output> received, <output id="bad">0</output> dropped
+        <br />
+        Steering Raw: <output id="raw">–</output>
+        <span class="note">(for code.py calibration)</span>
+      </p>
     </div>
-
-    <p class="note">Messages: <output id="good">0</output> received, <output id="bad">0</output> dropped</p>
-
     <script>
       // Messages are one JSON object per line (see README "Wheel ↔ browser messages")
       //   Pico -> browser: {"steer":-412}
@@ -80,7 +90,7 @@
       const SEND_EVERY_MS = 50; // the Pico stops the motor after 200ms without a command
 
       const $ = (id) => document.getElementById(id);
-      let port, reader, writer;
+      let port, reader, writer, reading;
       let good = 0;
       let bad = 0;
 
@@ -93,11 +103,22 @@
       });
       setInterval(sendForce, SEND_EVERY_MS);
 
-      // Reopen the port picked last time, without asking (same idea as the submarine's autoConnectToMicrobit)
+      // Reopen a port picked before, without asking (same idea as the submarine's autoConnectToMicrobit).
+      // Chrome remembers the Pico as one USB device, so it returns both its ports, and forgetting
+      // one forgets both. So never call forget(): try each and keep the one that sends wheel
+      // messages. The console port has come first in Chrome's list, so start from the end
       async function autoConnect() {
         if (!("serial" in navigator)) return;
         const ports = await navigator.serial.getPorts();
-        if (ports.length > 0) openPort(ports[0]);
+        if (ports.length === 0) return; // nothing picked yet: wait for Connect
+        $("status").textContent = "Looking for the wheel…";
+        $("connect").disabled = true;
+        for (const candidate of ports.reverse()) {
+          try {
+            if (await openWheelPort(candidate)) return;
+          } catch {} // couldn't open it (another tab may have it): try the next
+        }
+        showNoMessages();
       }
 
       async function connect() {
@@ -108,39 +129,40 @@
         try {
           // 0x239A is the USB vendor ID CircuitPython uses; the filter hides unrelated ports
           const picked = await navigator.serial.requestPort({ filters: [{ usbVendorId: 0x239a }] });
-          await openPort(picked);
-        } catch (error) {
-          $("status").textContent = error.message;
-        }
-      }
-
-      async function openPort(picked) {
-        try {
-          port = picked;
-          await port.open({ baudRate: 115200 }); // USB serial ignores the speed, but Chrome requires one
-          writer = port.writable.getWriter();
-          $("status").textContent = "Connected";
           $("connect").disabled = true;
-          readLines();
-          setTimeout(checkForMessages, 3000);
+          if (!(await openWheelPort(picked))) showNoMessages();
         } catch (error) {
-          $("status").textContent = error.message;
+          $("status").textContent = error.message; // no port picked, or the port is in use
+          $("connect").disabled = false;
         }
       }
 
-      // The console port never sends wheel messages. If that's the one open, close it and
-      // forget it, so Chrome doesn't reopen it next time
-      async function checkForMessages() {
-        if (good > 0) return;
-        try {
-          await reader.cancel();
-          reader.releaseLock();
-          writer.releaseLock();
-          writer = null;
-          await port.close();
-          await port.forget();
-        } catch {}
-        $("status").textContent = "That was the console port. Click Connect and pick the other Pico port.";
+      // Open a port and keep it if wheel messages arrive within 2 seconds; otherwise close it.
+      // The console port never sends them, and neither does the data port if code.py has stopped
+      async function openWheelPort(candidate) {
+        await candidate.open({ baudRate: 115200 }); // USB serial ignores the speed, but Chrome requires one
+        port = candidate;
+        writer = port.writable.getWriter();
+        reading = readLines();
+        for (let waited = 0; waited < 2000 && good === 0; waited += 100) {
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        if (good > 0) {
+          $("status").textContent = "Connected";
+          return true;
+        }
+        await reader.cancel(); // ends readLines
+        await reading;
+        writer.releaseLock();
+        writer = null;
+        await port.close();
+        return false;
+      }
+
+      function showNoMessages() {
+        $("status").textContent =
+          "No wheel messages. Click Connect and pick the other Pico port (the higher number). " +
+          "Still nothing? Check that code.py is running (errors show on the console port) and that no other tab has the wheel open.";
         $("connect").disabled = false;
       }
 
@@ -158,10 +180,11 @@
             for (const line of lines) handleLine(line);
           }
         } catch (error) {
-          $("status").textContent = "Disconnected: " + error.message + ". Reload to reconnect.";
+          $("status").textContent = "Disconnected (" + error.message + ") Reload to reconnect.";
           writer = null;
         } finally {
           reader.releaseLock();
+          document.body.classList.remove("connected");
         }
       }
 
@@ -174,6 +197,7 @@
           return;
         }
         $("good").textContent = ++good;
+        document.body.classList.add("connected"); // wheel messages are arriving
         if ("steer" in message) showSteering(message.steer);
         if ("raw" in message) $("raw").textContent = message.raw;
       }
