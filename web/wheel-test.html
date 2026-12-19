@@ -59,13 +59,13 @@
     </div>
 
     <div class="row">
-      <label for="force">Force sent to the Pico (the onboard LED shows its strength)</label>
+      <label for="force">Force sent to the Pico (right pulls the wheel right; the onboard LED shows motor power)</label>
       <input id="force" type="range" min="-1000" max="1000" value="0" />
       <output id="force-value">0</output>
       <button id="zero">Zero</button>
       <p>
         <label><input id="sending" type="checkbox" checked /> Keep sending</label>
-        <span class="note">Untick to test the watchdog: the LED should go off within 0.2 seconds.</span>
+        <span class="note">Untick to test the watchdog: the motor and LED should stop within 0.2 seconds.</span>
       </p>
     </div>
 

@@ -17,6 +17,10 @@ Control logic via **Raspberry Pi Pico** (RP2040) running CircuitPython, talking 
 
 ## Log
 
+- **Breakaway and fade stop** (`MAX_POWER` 0.6): the wheel starts moving at force 400. At full slider it stops at steering about 950, where the faded force is 1000 × 50/150 ≈ 330. So it takes 400 to start and about 330 to keep going: static friction is higher than sliding friction. Terms under [Force terms](#force-terms)
+- **Motor safety checks** (`MAX_POWER` 0.3): the end fade works; at full slider the wheel stops at about ±900–910, where the faded force meets gear friction, and turning by hand still reaches the end. The watchdog stops the motor when the page stops sending. 0.3 feels very gentle, so `MAX_POWER` is now 0.6
+- **First L298N motor test**: PWM on ENA (20kHz, 30% power) didn't move the motor; supply current rose only 10–20mA. Between pulses ENA switches the outputs off and the motor's current is pushed back into the supply through the diodes, so it never builds up (fast decay). Changed to ENA on, PWM on IN1 or IN2 with the other low: between pulses the motor's wires are shorted and its current keeps flowing (slow decay), so power follows the slider. While force is on, turning the wheel by hand feels slightly heavier, as on the bench supply; zero force still coasts. After the change the motor turns the wheel, and positive force turns it clockwise (right), so `MOTOR_REVERSED` stays False
+- **L298N on hand**: BOJACK 4-pack, the common red module: L298 chip, 78M05 5V regulator (on when its jumper is in place), ENA/ENB jumpers that tie enable to 5V for full speed. One drives the FFB motor; its second channel (OUT3/OUT4) could drive the rumble motors; three spares. Powered at 12V from the bench supply, motor connected, ENA jumper off, Pico not connected: power LED on, motor still, 0.019A (the board's own draw)
 - **Steering pot on the Pico** (Dupont jumpers, GP26): raw full left 4032, center 31735, full right 59790. Nearly symmetric (27,703 counts left of center, 28,055 right). Calibration in `code.py` sets the ends slightly inside these so full lock always reads ±1000
 - **12V supply on hand**: Netgear AD2067F10, 12V 2.5A. Enough for the motor (stall under 1A). Polarity checked: +12.19V with no load, red wire positive (the L298N may have no reverse-polarity protection). First motor tests on the bench supply (12V, 1A limit); switch to the Netgear once the wiring is proven. An 8V 0.225A adapter is too weak except for gentle tests
 - **FFB motor measured**: 27–29Ω on the multimeter, but on the bench supply (0.5A limit) the stalled motor pulled the supply down to 7V at 0.5A, so it's about 14Ω in practice. Stall current at 12V is about 0.7–0.85A, still well under the L298N's and JST PH's ~2A. The L298N is enough; use a 12V adapter rated 1.5A or more. Unknown: the motor's rated voltage, so check its temperature during long full-force holds
@@ -32,27 +36,30 @@ Control logic via **Raspberry Pi Pico** (RP2040) running CircuitPython, talking 
 
 ### Pin plan
 
-| Signal                      | Connects to                                     |
-| --------------------------- | ----------------------------------------------- |
-| Steering pot wiper (yellow) | GP26 / ADC0 (pin 31)                            |
-| Gas pedal wiper             | GP27 / ADC1 (pin 32)                            |
-| Brake pedal wiper           | GP28 / ADC2 (pin 34)                            |
-| Pot high ends (steering: red) | 3V3(OUT) (pin 36)                             |
-| Pot low ends (steering: black) | AGND (pin 33)                                |
-| Buttons                     | any free GPIO, other side to GND, `Pull.UP`     |
-| L298N ENA (FFB force)       | GP13 (pin 17), PWM; remove the ENA jumper       |
-| L298N IN1 / IN2 (direction) | GP14 (pin 19) / GP15 (pin 20)                   |
-| L298N GND                   | Pico GND (pin 18), shared with the 12V supply − |
-| FFB motor power wires       | L298N OUT1 / OUT2                               |
-| FFB motor case (green wire) | L298N GND, not the Pico's AGND                  |
-| Rumble motors               | TBD                                             |
-| Onboard LED                 | GP25                                            |
+| Signal                         | Connects to                                   |
+| ------------------------------ | --------------------------------------------- |
+| Steering pot wiper (yellow)    | GP26_A0 (pin 31)                              |
+| Gas pedal wiper                | GP27_A1 (pin 32)                              |
+| Brake pedal wiper              | GP28_A2 (pin 34)                              |
+| Pot high ends (steering: red)  | 3V3(OUT) (pin 36)                             |
+| Pot low ends (steering: black) | AGND (pin 33)                                 |
+| Buttons                        | any free GPIO, other side to GND, `Pull.UP`   |
+| L298N ENA (motor on/off)       | GP13 (pin 17); remove the ENA jumper          |
+| L298N GND                      | Pico GND (pin 18), shared with the 12V supply |
+| L298N IN1 (direction, force)   | GP14 (pin 19), PWM                            |
+| L298N IN2 (direction, force)   | GP15 (pin 20), PWM                            |
+| FFB motor power wires          | L298N OUT1 / OUT2                             |
+| FFB motor case (green wire)    | L298N GND, not the Pico's AGND                |
+| Rumble motors                  | TBD                                           |
+| Onboard LED                    | GP25                                          |
 
 The three pots use all three usable analog pins, so there's no spare. Anything else analog (e.g. motor current sensing) would need an external ADC.
 
 Optional 100kΩ resistor from GP26 to 3V3: if the steering pot's wiper loses contact at the right end, the reading goes to full right instead of random noise.
 
 Leave the L298N's 5V terminal unconnected; the Pico is powered over USB. Set PWM to 20kHz so the motor doesn't whine.
+
+L298N jumpers: keep the jumper labeled "onboard 5V enable" (the 5V regulator), which powers the L298N's own logic from the 12V. Remove only the ENA jumper. Its two pins are 5V and ENA. On this board the pin nearer the edge is ENA (GP13 goes here) and the inner pin is 5V, checked with continuity to the 5V screw terminal. On another board, check the same way before connecting GP13 (power off, continuity mode: the pin that beeps to the 5V terminal is 5V). 5V on a Pico pin can damage it.
 
 Power switch goes on the red (+12V) wire, never the ground: the ground is shared with the USB-powered Pico, so cutting it can push motor current through the Pico. Use a switch rated for DC (12V, 3A+). It doubles as a hardware motor kill switch that doesn't depend on the code.
 
@@ -73,8 +80,22 @@ Same pattern as the [Tangible Submarine](https://github.com/steveturbek/Tangible
 
 - Motor off if no command arrives for 200ms
 - A maximum-power cap in `code.py`, starting around 30%
-- No force further into an end stop when the steering is near either end
+- Force toward an end fades to zero over the last 15% of travel, so the motor never drives the wheel into its end stop. A hard cutoff at one point would make the wheel buzz there
 - **Zero force means coast**: the motor is switched off (ENA low), so the wheel turns freely apart from gear friction. The motor is geared to the wheel, so turning the wheel spins the motor. The alternative, brake (IN1 and IN2 both low with ENA on), connects the motor's wires together so it resists turning, more strongly the faster you turn. Brake is a possible later effect (e.g. a heavier wheel at low speed), never the safe "off" state
+
+### Force terms
+
+Force is the value the slider or game sends, −1000 to 1000. Power is force × `MAX_POWER`. Measured at `MAX_POWER` 0.6:
+
+| Term              | Meaning                                                                                        | Value                   |
+| ----------------- | ---------------------------------------------------------------------------------------------- | ----------------------- |
+| Breakaway force   | Least force that starts the wheel moving from rest (static friction)                           | 400 (power 0.24)        |
+| Keep-moving force | Least force that keeps a turning wheel moving (sliding friction); always lower than breakaway  | about 330 (power 0.20)  |
+| Fade start        | Steering position where force toward an end starts fading                                     | 850 (`END_FADE_START`)  |
+| Fade stop         | Steering position where the faded force drops below the keep-moving force and the wheel stops  | about 950               |
+| End stop          | The wheel's mechanical limit                                                                   | ±1000                   |
+
+Note breakaway and keep-moving as power, since their force values change with `MAX_POWER`. The game will add a minimum force near these, so gentle effects get past the friction.
 
 ## Original hardware facts
 
@@ -135,10 +156,10 @@ No need to reverse-engineer the Microsoft/Atmel chips from scratch — prior wor
 
 1. ~~Verify the Pico works~~ ✓ done: BOOTSEL drive mounts, blink UF2 runs
 2. ~~Install CircuitPython and test Web Serial both ways~~ ✓ done: CircuitPython 11.0.0; `web/wheel-test.html` receives fake steering at 100 messages a second; force commands set the onboard LED brightness; the watchdog turns it off within 0.2s when the page stops sending
-3. Open wheel, identify and probe steering pot's 3 legs, pedal pots, and button pads with a multimeter
+3. Open wheel, identify and probe steering pot's 3 legs, pedal pots, and button pads with a multimeter. Steering pot and FFB motor ✓ done
 4. Probe the FFB motor breakout board's output pins (with wheel on AC power, paired to a console running an FFB-supported game) to characterize the drive signal before removing the original boards
 5. Wire pot wipers → GP26–28 (pots powered from 3V3, see pin plan); buttons → GPIO with internal pull-ups
-6. Read the pots and buttons in `code.py`, calibrate, and send them as JSON lines; the test page shows live steering
+6. Read the pots and buttons in `code.py`, calibrate, and send them as JSON lines; the test page shows live steering. Steering ✓ done: calibrated, reads −1000 / 0 / 1000
 7. Design/build a separate motor driver circuit (H-bridge for FFB motor, simple transistor driver for haptics) informed by the X360TrueWireless protocol notes
-8. Add browser → Pico force commands with the safety rules (watchdog, power cap, end stops); build the drift game and its force feedback
+8. Add browser → Pico force commands with the safety rules (watchdog, power cap, end stops); build the drift game and its force feedback. Force commands and safety rules ✓ done on the test page
 9. Re-terminate original buttons into the new digital inputs

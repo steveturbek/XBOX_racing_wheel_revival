@@ -1,9 +1,10 @@
 # Xbox 360 wheel revival: Pico firmware (CircuitPython)
 #
-# Stage 2: steering pot on GP26 (red -> 3V3, black -> AGND, yellow -> GP26)
+# Stage 3: steering pot on GP26 (red -> 3V3, black -> AGND, yellow -> GP26),
+# FFB motor through the L298N
 # - sends steering to the browser, 100 times a second
-# - receives force commands; the onboard LED stands in for the FFB motor
-#   (brighter = stronger force)
+# - receives force commands and drives the motor: ENA on GP13 switches it on,
+#   IN1/IN2 on GP14/GP15 set direction and power (PWM). The onboard LED mirrors motor power
 #
 # Messages are one JSON object per line, on the data serial port (see boot.py)
 #   Pico -> browser: {"steer":-412,"raw":21000}  steer: -1000 (full left) to 1000 (full right)
@@ -15,6 +16,7 @@ import time
 
 import analogio
 import board
+import digitalio
 import pwmio
 import usb_cdc
 
@@ -22,9 +24,16 @@ import usb_cdc
 SEND_EVERY_MS = 10  # 100 messages per second
 WATCHDOG_MS = 200  # motor off if no force command arrives for this long
 # Cap on motor power, 0 to 1. The motor draws under 1A when stalled, so this limits
-# force and motor heat, not current. Bench feel: 0.6 = firm but gentle, 0.9 = strong.
+# force and motor heat, not current. Through the L298N, power x 10 is roughly the volts.
+# Bench feel: 0.3 = very gentle, 0.6 = firm but gentle, 0.9 = strong.
 # Start low; raise once the wheel's pull feels safe
-MAX_POWER = 0.3
+MAX_POWER = 0.6
+# Positive force should pull the wheel right. If it pulls left, set this to True
+# (same as swapping the motor wires on OUT1 and OUT2)
+MOTOR_REVERSED = False
+# Force toward an end fades to 0 between here and full lock (1000), so the motor never
+# drives the wheel into its end stop. A hard cutoff at one point would make the wheel buzz there
+END_FADE_START = 850
 
 # ---- Steering calibration ----
 # Raw readings (0 to 65535) at full left, center and full right, like the min/mid/max in
@@ -45,11 +54,22 @@ if serial is None:
 serial.timeout = 0  # never wait for incoming data
 serial.write_timeout = 0  # never wait to send: a stuck browser must not freeze the safety checks
 
-# Onboard LED stands in for the motor. Later: L298N ENA on GP13, IN1/IN2 on GP14/GP15
-motor_power = pwmio.PWMOut(board.LED, frequency=20000, duty_cycle=0)
+# L298N: ENA switches the motor on (ENA jumper removed); IN1/IN2 set direction and power.
+# Power is PWM on one IN pin with the other low. Between pulses both are low, which shorts
+# the motor, so its current keeps flowing and builds up (slow decay). PWM on ENA instead
+# switches the outputs off between pulses, and the current dies each time (fast decay):
+# tested at 20kHz, 30% power drew only 10-20mA and the motor didn't move
+motor_enable = digitalio.DigitalInOut(board.GP13)
+motor_enable.switch_to_output(value=False)
+motor_in1 = pwmio.PWMOut(board.GP14, frequency=20000, duty_cycle=0)
+motor_in2 = pwmio.PWMOut(board.GP15, frequency=20000, duty_cycle=0)
+# Onboard LED mirrors motor power: if it lights but the motor doesn't turn, check the wiring
+led = pwmio.PWMOut(board.LED, frequency=20000, duty_cycle=0)
 
 steering_pot = analogio.AnalogIn(board.GP26)
 
+steer = 0  # latest steering, -1000 to 1000
+raw = 0  # latest raw pot reading
 force = 0  # last force command from the browser, -1000 to 1000
 last_command_ms = 0
 last_send_ms = 0
@@ -78,13 +98,26 @@ def read_commands():
 
 
 def apply_force():
-    """Turn the last force command into motor power, enforcing the safety rules."""
+    """Turn the last force command into motor direction and power, enforcing the safety rules."""
+    push = force
     if now_ms() - last_command_ms > WATCHDOG_MS:
-        power = 0  # watchdog: the browser went quiet, motor off
-    else:
-        power = abs(force) / 1000 * MAX_POWER
-    motor_power.duty_cycle = int(power * 65535)
-    # Later: set IN1/IN2 from the sign of force, and block force into an end stop
+        push = 0  # watchdog: the browser went quiet, motor off
+    # Near an end, fade out force that pushes further toward that end
+    if push > 0 and steer > END_FADE_START:
+        push = push * (1000 - steer) / (1000 - END_FADE_START)
+    elif push < 0 and steer < -END_FADE_START:
+        push = push * (1000 + steer) / (1000 - END_FADE_START)
+
+    to_right = push > 0
+    if MOTOR_REVERSED:
+        to_right = not to_right
+    power = abs(push) / 1000 * MAX_POWER
+    duty = int(power * 65535)
+    # Zero force means coast: ENA low switches the L298N's outputs off
+    motor_enable.value = duty > 0
+    motor_in1.duty_cycle = duty if to_right else 0
+    motor_in2.duty_cycle = 0 if to_right else duty
+    led.duty_cycle = duty
 
 
 def read_raw_steering():
@@ -106,11 +139,16 @@ def remap_with_center(raw, left, center, right):
     return int(amount * 1000)
 
 
+def read_steering():
+    """Update steer and raw from the pot."""
+    global steer, raw
+    raw = read_raw_steering()
+    steer = remap_with_center(raw, STEER_LEFT_RAW, STEER_CENTER_RAW, STEER_RIGHT_RAW)
+
+
 def send_state():
     if not serial.connected:
         return  # no browser listening
-    raw = read_raw_steering()
-    steer = remap_with_center(raw, STEER_LEFT_RAW, STEER_CENTER_RAW, STEER_RIGHT_RAW)
     message = {"steer": steer, "raw": raw}
     serial.write((json.dumps(message) + "\n").encode())
 
@@ -119,7 +157,8 @@ print("Wheel firmware running. Wheel messages are on the data serial port.")
 
 while True:
     read_commands()
-    apply_force()
     if now_ms() - last_send_ms >= SEND_EVERY_MS:
         last_send_ms = now_ms()
+        read_steering()  # the end-stop fade in apply_force uses this too
         send_state()
+    apply_force()
