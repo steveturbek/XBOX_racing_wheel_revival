@@ -4,7 +4,7 @@ Revive a 2006 XBOX 360 racing wheel (WRW01 or WRW02, not confirmed) as a game co
 
 Control logic via **Raspberry Pi Pico** (RP2040) running CircuitPython, talking to a Chrome web game over Web Serial (USB gamepad mode later, if it matters). Power device with 12v wall plug, control motor with L298N H bridge
 
-<img src="images/xbox_steeering_wheel_WRW02.jpg" width="400" alt="Xbox 360 Wireless Racing Wheel">
+<img src="images/xbox_steering_wheel.jpg" width="400" alt="Xbox 360 Wireless Racing Wheel">
 
 _The wheel (reference photo)_
 
@@ -160,6 +160,10 @@ _The original base board (now gone), and the base without the wheel, with the ha
 ### J3 pinout
 
 Fluke 77 at the harness's free end, harness plugged into J3, diode test unless noted. Pin 1 is the end next to L1.
+
+<img src="images/j3_pins.jpg" width="500" alt="J3 with pins 1–6 labeled by wire color and role">
+
+_J3, pin 1 (red, power) next to L1. The silkscreen marks 6 and 1_
 
 | Pin | Color  | Role                                | Readings |
 | --- | ------ | ----------------------------------- | -------- |
