@@ -7,8 +7,10 @@
 #   IN1/IN2 on GP14/GP15 set direction and power (PWM). The onboard LED mirrors motor power
 #
 # Messages are one JSON object per line, on the data serial port (see boot.py)
-#   Pico -> browser: {"steer":-412,"raw":21000}  steer: -1000 (full left) to 1000 (full right)
-#                                                raw: the pot's reading, for calibration
+#   Pico -> browser: {"steer":-412,"raw":21000,"power":0.35}
+#                    steer: -1000 (full left) to 1000 (full right)
+#                    raw: the pot's reading, for calibration
+#                    power: what the motor got, -1 to 1 (+ = pulling right), damper included
 #   browser -> Pico: {"force":-300}              -1000 (full left) to 1000 (full right)
 
 import json
@@ -33,6 +35,20 @@ MAX_POWER = 0.9
 # effects aren't lost in the friction; full force still gets MAX_POWER. A fact about this
 # wheel, like the steering calibration, so it lives here rather than in the game
 MIN_POWER = 0.27
+# Forces smaller than this count as 0 (coast). Without it, the steering reading's jitter
+# (about ±3) makes the game send tiny forces that flip direction, and MIN_POWER turns each
+# one into a kick: the wheel chatters at low speed. The jitter makes up to about ±30
+FORCE_DEADBAND = 40
+# Damper: the motor pushes against the wheel's movement, like a shock absorber, so a wheel
+# that's let go settles instead of rocking. The game's force reaches the Pico 30-50ms after
+# the wheel moves, too late to stop a swing; the Pico sees the swing within 10ms.
+# The number is the power at a wheel speed of 1000 units a second (about 135° a second).
+# Added as power, after MIN_POWER, so slow turns feel a light drag rather than a kick
+DAMPING = 0.2
+# Wheel speeds below this count as 0: the steering reading's jitter alone looks like up to ~120
+DAMPING_MIN_SPEED = 150
+# Wheel speed is measured across this many readings (50ms), which smooths out the jitter
+SPEED_READINGS = 5
 # Positive force should pull the wheel right. If it pulls left, set this to True
 # (same as swapping the motor wires on OUT1 and OUT2)
 MOTOR_REVERSED = False
@@ -81,7 +97,10 @@ smps_mode.switch_to_output(value=True)
 
 steer = 0  # latest steering, -1000 to 1000
 raw = 0  # latest raw pot reading
+recent = []  # (time in ms, steer) of the last few readings, for the wheel's speed
+wheel_speed = 0  # steering units per second, + = turning right
 force = 0  # last force command from the browser, -1000 to 1000
+motor_power = 0  # power sent to the motor, -1 to 1, + = pulling right
 last_command_ms = 0
 last_send_ms = 0
 incoming = b""
@@ -109,26 +128,36 @@ def read_commands():
 
 
 def apply_force():
-    """Turn the last force command into motor direction and power, enforcing the safety rules."""
+    """Turn the last force command, plus the damper, into motor direction and power,
+    enforcing the safety rules."""
+    global motor_power
     push = force
-    if now_ms() - last_command_ms > WATCHDOG_MS:
-        push = 0  # watchdog: the browser went quiet, motor off
+    if abs(push) < FORCE_DEADBAND:
+        push = 0
     if push == 0:
         power = 0
     else:
-        # Force 1 to 1000 becomes power MIN_POWER to MAX_POWER
+        # Force 1 to 1000 becomes power MIN_POWER to MAX_POWER (below the deadband it's already 0)
         power = MIN_POWER + abs(push) / 1000 * (MAX_POWER - MIN_POWER)
+        if push < 0:
+            power = -power  # from here on, power has a direction: + pulls right
+    if abs(wheel_speed) > DAMPING_MIN_SPEED:
+        power -= DAMPING * wheel_speed / 1000  # against the movement
+    power = max(-MAX_POWER, min(MAX_POWER, power))
+    if now_ms() - last_command_ms > WATCHDOG_MS:
+        power = 0  # watchdog: the browser went quiet, motor off, damper too
     # Near an end, fade out power that pushes further toward that end. After the minimum,
     # so the power can drop below the friction and the wheel stops short of the end stop
-    if push > 0 and steer > END_FADE_START:
+    if power > 0 and steer > END_FADE_START:
         power = power * (1000 - steer) / (1000 - END_FADE_START)
-    elif push < 0 and steer < -END_FADE_START:
+    elif power < 0 and steer < -END_FADE_START:
         power = power * (1000 + steer) / (1000 - END_FADE_START)
+    motor_power = power
 
-    to_right = push > 0
+    to_right = power > 0
     if MOTOR_REVERSED:
         to_right = not to_right
-    duty = int(power * 65535)
+    duty = int(abs(power) * 65535)
     # Zero force means coast: ENA low switches the L298N's outputs off
     motor_enable.value = duty > 0
     motor_in1.duty_cycle = duty if to_right else 0
@@ -158,16 +187,22 @@ def remap_with_center(raw, left, center, right):
 
 
 def read_steering():
-    """Update steer and raw from the pot."""
-    global steer, raw
+    """Update steer, raw and wheel_speed from the pot."""
+    global steer, raw, wheel_speed
     raw = read_raw_steering()
     steer = remap_with_center(raw, STEER_LEFT_RAW, STEER_CENTER_RAW, STEER_RIGHT_RAW)
+    recent.append((now_ms(), steer))
+    if len(recent) > SPEED_READINGS + 1:
+        recent.pop(0)
+    elapsed_ms = recent[-1][0] - recent[0][0]
+    if elapsed_ms > 0:
+        wheel_speed = (recent[-1][1] - recent[0][1]) * 1000 / elapsed_ms
 
 
 def send_state():
     if not serial.connected:
         return  # no browser listening
-    message = {"steer": steer, "raw": raw}
+    message = {"steer": steer, "raw": raw, "power": round(motor_power, 2)}
     serial.write((json.dumps(message) + "\n").encode())
 
 

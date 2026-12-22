@@ -17,6 +17,7 @@ Control logic via **Raspberry Pi Pico** (RP2040) running CircuitPython, talking 
 
 ## Log
 
+- **Drift game, first version** (`web/drift.html`, see [Drift game](#drift-game-webdrifthtml)). Physics checked by simulation in JavaScriptCore, the JavaScript engine built into macOS (no Node on this Mac). First tuning spun out too easily and slid at the rear when coasting, because front and rear hit their grip limits together. With the rear given 15% more grip: stable at the limit (the front slides first), slides can be caught by counter-steering, and in a slide the force points toward the counter-steer. Not yet tried with the wheel
 - **Switched to the Netgear 12V 2.5A adapter**, with the inline switch on the red wire as kill switch. The spring feels much stronger than on the bench supply, likely because the bench supply's 1A limit was capping the current at 300% spring. Check motor heat after longer sessions
 - **Centering spring** on the test page: force = −steer × strength, added to the constant force, then raised to a minimum force. Spring 100%, minimum force 0: from full lock the wheel returns only to steering −400 (from the left) and +450 (from the right), where the spring's force (400–450) no longer overcomes friction. That's higher than the 330 the fade test suggested, so friction varies with direction and position. With minimum force 400 and spring 44%: from the left the wheel creeps back to center; from the right it stops at steering 120, where the force sent is 400 + 53 × 0.6 ≈ 432. At spring 100% it reaches center from both sides. The right side needs more force, about 450. **Minimum force 450**: at spring 44% the wheel reaches center from both sides
 - **More power, minimum moved to the Pico**: the spring felt weak even at 300% (full force a third of the way to full lock), so `MAX_POWER` went from 0.6 to 0.9. The minimum force was set on the test page in force units, so it would have changed with `MAX_POWER`. It now lives in `code.py` as `MIN_POWER` 0.27 (the 450 found above × 0.6): any non-zero force gets MIN_POWER to MAX_POWER. The end fade applies after it, so the wheel still stops short of the end stops. At spring 117%: better strength and feel, the same both ways; the bench supply read 0.8A while holding against it (1A limit). At 300%: feels good, 0.9A
@@ -77,6 +78,7 @@ Same pattern as the [Tangible Submarine](https://github.com/steveturbek/Tangible
 - Uses CircuitPython's second serial port (`usb_cdc.data`), so `print()` debug output stays on the console port
 - **Pico → browser**, about 100 per second: `{"steer":-412,"gas":0,"brake":873}`
   - `steer`: −1000 (full left) to 1000 (full right); pedals 0 to 1000
+  - `power`: what the motor got, −1 to 1 (+ = pulling right), after the Pico's deadband, damper and limits. For logs: it shows what the game's force turned into
   - Buttons are added as named fields once wired, e.g. `"a":1`
 - **Browser → Pico**: `{"force":-300}`, −1000 (full left) to 1000 (full right). Sent whenever the force changes, and at least every 100ms
   - Later: rumble, e.g. `{"rumble":[200,0]}`
@@ -102,6 +104,15 @@ Force is the value the slider or game sends, −1000 to 1000. Power is force × 
 | End stop          | The wheel's mechanical limit                                                                   | ±1000                   |
 
 Note breakaway and keep-moving as power, since their force values change with `MAX_POWER`. The minimum force sits just above the highest keep-moving force, so the wheel keeps moving everywhere.
+
+## Drift game (`web/drift.html`)
+
+Open in Chrome (double-clicking the file works). An original top-down drift game: a fenced lot with cones, a donut circle and a slalom. Steering and force feedback come from the wheel. Gas and brake are on the keyboard until the pedals are wired: ↑ or W gas, ↓ or S brake then reverse, Space handbrake, R back to start. Without the wheel, ← → steer.
+
+- **Physics**: a "bicycle model", one front and one rear tire. Each tire's sideways force grows with its slip angle (the angle between where it points and where it's going) up to a limit, grip × the weight on it, then it slides at the limit. The rear tire shares its limit between pushing the car and holding it sideways (the friction circle), so throttle makes the rear slide out: that's the drift. The rear grips a little more than the front, so off the throttle the front slides first and the car stays stable
+- **Force feedback** comes from the front tire, as in a real car: its sideways force twists the steering back toward the way the front wheels are travelling. Most of that twist fades as the front tire slides, so the wheel goes light at the grip limit. The rest (from caster) stays, so in a drift the wheel pulls into the counter-steer. This replaces the test page's fixed centering spring
+- **Tuning**: the `CAR` and force feedback settings at the top of the script, and the strength slider on the page
+- `web/wheel-serial.js` holds the Web Serial connection (auto-reconnect, port check, sending force), for any page that uses the wheel
 
 ## Original hardware facts
 
@@ -167,5 +178,5 @@ No need to reverse-engineer the Microsoft/Atmel chips from scratch — prior wor
 5. Wire pot wipers → GP26–28 (pots powered from 3V3, see pin plan); buttons → GPIO with internal pull-ups
 6. Read the pots and buttons in `code.py`, calibrate, and send them as JSON lines; the test page shows live steering. Steering ✓ done: calibrated, reads −1000 / 0 / 1000
 7. Design/build a separate motor driver circuit (H-bridge for FFB motor, simple transistor driver for haptics) informed by the X360TrueWireless protocol notes
-8. Add browser → Pico force commands with the safety rules (watchdog, power cap, end stops); build the drift game and its force feedback. Force commands and safety rules ✓ done on the test page
+8. Add browser → Pico force commands with the safety rules (watchdog, power cap, end stops); build the drift game and its force feedback. Force commands and safety rules ✓ done on the test page. Drift game first version: `web/drift.html`
 9. Re-terminate original buttons into the new digital inputs

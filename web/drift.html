@@ -1,0 +1,576 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Drift lot</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background: #1a1c1e;
+        color: #eee;
+        font-family: system-ui, sans-serif;
+      }
+      canvas {
+        display: block;
+      }
+      .panel {
+        position: absolute;
+        background: rgba(20, 22, 25, 0.8);
+        padding: 0.75rem 1rem;
+        border-radius: 6px;
+      }
+      #hud {
+        top: 1rem;
+        left: 1rem;
+        font-variant-numeric: tabular-nums;
+      }
+      #hud .big {
+        font-size: 2rem;
+      }
+      #controls {
+        top: 1rem;
+        right: 1rem;
+        max-width: 20rem;
+      }
+      .note {
+        color: #999;
+        font-size: 0.85rem;
+      }
+      input[type="range"] {
+        width: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+
+    <div id="hud" class="panel">
+      <div class="big"><output id="speed">0</output> km/h</div>
+      <div>Drift angle: <output id="drift">0</output>°</div>
+      <div>Wheel force: <output id="force">0</output></div>
+      <div>Motor power: <output id="power">–</output></div>
+    </div>
+
+    <div id="controls" class="panel">
+      <button id="connect">Connect wheel</button>
+      <p id="status" class="note">No wheel: steer with ← →</p>
+      <label for="ffb">Force feedback strength</label>
+      <input id="ffb" type="range" min="0" max="200" value="100" />
+      <output id="ffb-value">100</output>%
+      <label for="slide-weight">Weight in slides</label>
+      <input id="slide-weight" type="range" min="0" max="100" value="70" />
+      <output id="slide-weight-value">70</output>%
+      <p class="note">How much force stays when the front tires slide. A real car keeps about 35%</p>
+      <label for="centering">Low-speed centering</label>
+      <input id="centering" type="range" min="0" max="300" value="100" />
+      <output id="centering-value">100</output>%
+      <p class="note">Pulls the wheel to center when slow or stopped, fading out by 30 km/h. 100% reaches full force at full lock</p>
+      <p><button id="save-log">Save log</button></p>
+      <p class="note">Saves the last 60 seconds to Downloads as a CSV file, which opens in a spreadsheet</p>
+      <p class="note">↑ or W: gas · ↓ or S: brake, then reverse · Space: handbrake · ← → or A D: steer without the wheel · R: back to start</p>
+    </div>
+
+    <script src="wheel-serial.js"></script>
+    <script>
+      // Drift lot: an original top-down drift game for the revived wheel. Steering and force
+      // feedback come from the wheel; gas and brake from the keyboard until the pedals are wired.
+      // The physics is a "bicycle model": one front and one rear tire, in meters, seconds and newtons.
+
+      // ---- Car (tune here) ----
+      const CAR = {
+        mass: 1200, // kg
+        inertia: 2000, // kg·m²: how hard it is to start or stop the car spinning (about mass × toFront × toRear)
+        toFront: 1.2, // m from the center of mass to the front axle
+        toRear: 1.4, // m from the center of mass to the rear axle
+        length: 4.4, // m, for drawing
+        width: 1.8, // m
+        maxSteer: 0.6, // rad (about 35°): front wheel angle at full lock
+        // The wheel turns 270° lock to lock, so a straight line from wheel to front wheels steers
+        // about 4× quicker than a real car near center, and small turns ask too much of the tires.
+        // The curve turns the front wheels less for the first part of the wheel's travel and keeps
+        // full lock for counter-steer. 0 = straight line; 0.6 = near center, 40% as much
+        steerCurve: 0.6,
+        stiffness: 90000, // N of sideways tire force per rad of slip, before the tire slides
+        // The most a tire can push: grip × the weight on it. The rear grips a little more, so off
+        // the throttle the front slides first and the car stays stable; throttle uses up rear grip
+        frontGrip: 1.0,
+        rearGrip: 1.15,
+        engineForce: 4500, // N at the rear tire
+        enginePower: 110000, // W: at higher speeds, power limits the push
+        brakeForce: 9000, // N, 60% front, 40% rear
+        reverseForce: 2500, // N
+        reverseTopSpeed: 8, // m/s
+        handbrakeGrip: 0.3, // share of rear grip left with the handbrake on
+        drag: 0.45, // air drag: drag × speed² newtons
+        rolling: 15, // rolling resistance: rolling × speed newtons
+      };
+      const GRAVITY = 9.81;
+      const STEP = 1 / 120; // s per physics step
+
+      // ---- Force feedback ----
+      // The front tire's sideways force twists the steering back toward the way the front wheels
+      // are travelling (self-aligning torque). Part of that twist comes from the tire's contact
+      // patch and fades as the tire starts to slide, so the wheel goes light at the grip limit.
+      // Part comes from the steering geometry (caster) and stays, so in a drift the wheel pulls
+      // into the counter-steer. How much stays is the "Weight in slides" slider: a real car keeps
+      // about a third, which felt dead in a spin, so the game keeps more.
+      // At low speed the tires barely push back, so the wheel would stay wherever it's left.
+      // The "Low-speed centering" slider adds a spring toward center that fades out as the
+      // tires take over, so it doesn't fight the counter-steer pull in a drift
+      const SLIDE_SLIP = 0.25; // rad: front slip angle where the contact-patch share has faded out
+      const CENTERING_FADE_SPEED = 30 / 3.6; // m/s: the centering spring is gone by 30 km/h
+
+      // ---- Lot ----
+      const LOT_SIZE = 300; // m, square, fenced
+      const SCALE = 10; // pixels per meter
+      const START = { x: 0, y: 100, heading: 0 }; // heading 0 faces up the screen
+      const CONE_RADIUS = 0.3; // m
+      const CAR_RADIUS = 1.0; // m: the car is two circles, front and rear, for hitting cones
+
+      const $ = (id) => document.getElementById(id);
+      const view = $("view");
+      const ctx = view.getContext("2d");
+      const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
+      const approach = (value, target, step) => (value < target ? Math.min(value + step, target) : Math.max(value - step, target));
+
+      // ---- State ----
+      const car = {};
+      const cones = [];
+      const camera = { x: START.x, y: START.y };
+      const lastTirePositions = [null, null, null, null]; // for skid marks
+      let keyboardSteer = 0;
+
+      function resetAll() {
+        Object.assign(car, {
+          x: START.x,
+          y: START.y,
+          heading: START.heading,
+          vx: 0, // m/s, in the world
+          vy: 0,
+          spin: 0, // rad/s, + = clockwise (turning right)
+          steerAngle: 0, // rad, front wheels, + = right
+          wheel: 0, // steering wheel position, -1 to 1
+          throttle: 0, // 0 to 1
+          wheelspin: false,
+          front: { slip: 0, force: 0, max: 1 },
+          rear: { slip: 0, force: 0, max: 1 },
+        });
+        placeCones();
+      }
+
+      // ---- Input ----
+      const keys = new Set();
+      const GAME_KEYS = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space", "KeyW", "KeyA", "KeyS", "KeyD"];
+      addEventListener("keydown", (event) => {
+        keys.add(event.code);
+        if (event.code === "KeyR") resetAll();
+        if (GAME_KEYS.includes(event.code)) event.preventDefault(); // no scrolling, no slider moves
+      });
+      addEventListener("keyup", (event) => {
+        keys.delete(event.code);
+        if (GAME_KEYS.includes(event.code)) event.preventDefault(); // Space would click a focused button
+      });
+      addEventListener("blur", () => keys.clear()); // keys released while away would stay held
+      const held = (...codes) => codes.some((code) => keys.has(code));
+
+      function readInput(dt) {
+        const gas = held("ArrowUp", "KeyW");
+        car.throttle = approach(car.throttle, gas ? 1 : 0, (gas ? 3 : 6) * dt); // tap to feather it
+        let steer;
+        if (wheel.connected) {
+          steer = wheel.steer / 1000;
+        } else {
+          const target = (held("ArrowRight", "KeyD") ? 1 : 0) - (held("ArrowLeft", "KeyA") ? 1 : 0);
+          keyboardSteer = approach(keyboardSteer, target, (target === 0 ? 4 : 2.5) * dt);
+          steer = keyboardSteer;
+        }
+        return { steer, throttle: car.throttle, brake: held("ArrowDown", "KeyS"), handbrake: held("Space") };
+      }
+
+      // ---- Physics ----
+      // One tire's sideways force. sideSpeed: how fast the tire moves sideways; rollSpeed: along
+      // it. Below the limit the force grows with the slip angle; past it the tire slides at the limit
+      function tire(sideSpeed, rollSpeed, max) {
+        const slip = Math.atan2(sideSpeed, Math.max(Math.abs(rollSpeed), 2)); // 2 m/s floor keeps it steady when slow
+        return { slip, force: clamp(-CAR.stiffness * slip, -max, max), max };
+      }
+
+      function stepCar(input, dt) {
+        const forwardX = Math.sin(car.heading);
+        const forwardY = -Math.cos(car.heading);
+        const rightX = -forwardY;
+        const rightY = forwardX;
+        const u = car.vx * forwardX + car.vy * forwardY; // forward speed
+        const v = car.vx * rightX + car.vy * rightY; // sideways speed, + = to the right
+        const wheelbase = CAR.toFront + CAR.toRear;
+        const weight = CAR.mass * GRAVITY;
+        const steer = input.steer * (1 - CAR.steerCurve + CAR.steerCurve * Math.abs(input.steer)) * CAR.maxSteer;
+        car.steerAngle = steer;
+        car.wheel = input.steer;
+
+        // Front tire: brakes along it, grip across it, sharing one limit (the friction circle)
+        const frontMax = (CAR.frontGrip * weight * CAR.toRear) / wheelbase;
+        const frontBrake = input.brake && u > 1 ? CAR.brakeForce * 0.6 : 0;
+        const frontAcross = Math.sqrt(frontMax ** 2 - Math.min(frontBrake, frontMax) ** 2);
+        const frontSideways = v + CAR.toFront * car.spin; // the front axle's sideways speed
+        const frontRoll = u * Math.cos(steer) + frontSideways * Math.sin(steer);
+        car.front = tire(-u * Math.sin(steer) + frontSideways * Math.cos(steer), frontRoll, frontAcross);
+
+        // Rear tire: engine, brakes and handbrake along it, grip across it, sharing one limit.
+        // Pushing hard leaves little grip across, so the rear slides out: that's the drift
+        let rearMax = (CAR.rearGrip * weight * CAR.toFront) / wheelbase;
+        if (input.handbrake) rearMax *= CAR.handbrakeGrip;
+        let rearPush = input.throttle * Math.min(CAR.engineForce, CAR.enginePower / Math.max(u, 1)); // + = forward
+        if (input.brake) rearPush = u > 1 ? -CAR.brakeForce * 0.4 : u > -CAR.reverseTopSpeed ? -CAR.reverseForce : 0;
+        if (input.handbrake && Math.abs(u) > 1) rearPush = -Math.sign(u) * rearMax; // rear wheels locked
+        car.wheelspin = rearPush > 0.95 * rearMax;
+        rearPush = clamp(rearPush, -0.95 * rearMax, 0.95 * rearMax); // past the limit the tire spins or locks
+        car.rear = tire(v - CAR.toRear * car.spin, u, Math.sqrt(rearMax ** 2 - rearPush ** 2));
+
+        // Add up the forces in the car's own directions
+        const frontAlong = -Math.sign(frontRoll) * frontBrake;
+        const frontForward = frontAlong * Math.cos(steer) - car.front.force * Math.sin(steer);
+        const frontRight = frontAlong * Math.sin(steer) + car.front.force * Math.cos(steer);
+        const forward = frontForward + rearPush - CAR.drag * u * Math.abs(u) - CAR.rolling * u;
+        const right = frontRight + car.rear.force;
+        const torque = CAR.toFront * frontRight - CAR.toRear * car.rear.force; // + = clockwise
+
+        car.vx += ((forward * forwardX + right * rightX) / CAR.mass) * dt;
+        car.vy += ((forward * forwardY + right * rightY) / CAR.mass) * dt;
+        car.spin += (torque / CAR.inertia) * dt;
+        car.heading += car.spin * dt;
+        car.x += car.vx * dt;
+        car.y += car.vy * dt;
+
+        // Come to a full stop instead of creeping
+        if (!input.throttle && !input.brake && Math.hypot(car.vx, car.vy) < 0.2 && Math.abs(car.spin) < 0.05) {
+          car.vx = car.vy = car.spin = 0;
+        }
+
+        // Fence: bounce back, losing most of the speed
+        const edge = LOT_SIZE / 2 - 2;
+        if (Math.abs(car.x) > edge) {
+          car.x = Math.sign(car.x) * edge;
+          car.vx *= -0.3;
+          car.spin *= 0.5;
+        }
+        if (Math.abs(car.y) > edge) {
+          car.y = Math.sign(car.y) * edge;
+          car.vy *= -0.3;
+          car.spin *= 0.5;
+        }
+      }
+
+      // ---- Force feedback ----
+      function steeringForce() {
+        const share = car.front.force / Math.max(car.front.max, 1); // how much of the front grip is in use, -1 to 1
+        const fade = Math.max(0, 1 - Math.abs(car.front.slip) / SLIDE_SLIP); // 1 gripping, 0 sliding
+        const kept = Number($("slide-weight").value) / 100; // share of the twist that stays in a slide
+        const twist = -share * (kept + (1 - kept) * fade); // toward the way the front is travelling
+        const slow = Math.max(0, 1 - Math.hypot(car.vx, car.vy) / CENTERING_FADE_SPEED); // 1 stopped, 0 from 30 km/h
+        const centering = -car.wheel * (Number($("centering").value) / 100) * slow; // toward center
+        return (twist + centering) * 1000 * (Number($("ffb").value) / 100);
+      }
+
+      // ---- Cones ----
+      function placeCones() {
+        cones.length = 0;
+        const add = (x, y) => cones.push({ x, y, vx: 0, vy: 0, knocked: false });
+        for (let i = 0; i < 12; i++) add(-60 + 15 * Math.cos((i / 12) * 2 * Math.PI), -40 + 15 * Math.sin((i / 12) * 2 * Math.PI)); // donut circle
+        for (let x = -90; x <= 90; x += 15) add(x, 40); // slalom
+        add(50, -50); // figure eight
+        add(90, -50);
+      }
+
+      function stepCones(dt) {
+        const forwardX = Math.sin(car.heading);
+        const forwardY = -Math.cos(car.heading);
+        const carCircles = [
+          [car.x + forwardX * 1.2, car.y + forwardY * 1.2],
+          [car.x - forwardX * 1.2, car.y - forwardY * 1.2],
+        ];
+        const reach = CAR_RADIUS + CONE_RADIUS;
+        const slowDown = Math.exp(-3 * dt);
+        for (const cone of cones) {
+          for (const [cx, cy] of carCircles) {
+            const dx = cone.x - cx;
+            const dy = cone.y - cy;
+            const distance = Math.hypot(dx, dy);
+            if (distance < reach && distance > 0) {
+              const nx = dx / distance;
+              const ny = dy / distance;
+              cone.x = cx + nx * reach; // push it out of the car
+              cone.y = cy + ny * reach;
+              const hit = Math.max(0, car.vx * nx + car.vy * ny); // car's speed toward the cone
+              cone.vx = car.vx * 0.8 + nx * hit * 0.6;
+              cone.vy = car.vy * 0.8 + ny * hit * 0.6;
+              cone.knocked = true;
+            }
+          }
+          cone.x += cone.vx * dt;
+          cone.y += cone.vy * dt;
+          cone.vx *= slowDown;
+          cone.vy *= slowDown;
+        }
+      }
+
+      // ---- The lot, painted once onto its own canvas; skid marks are added to it ----
+      const ground = document.createElement("canvas");
+      ground.width = ground.height = LOT_SIZE * SCALE;
+      const groundCtx = ground.getContext("2d");
+
+      function paintLot() {
+        const g = groundCtx;
+        g.fillStyle = "#34373b";
+        g.fillRect(0, 0, ground.width, ground.height);
+        g.save();
+        g.scale(SCALE, SCALE);
+        g.translate(LOT_SIZE / 2, LOT_SIZE / 2); // draw in meters, with 0,0 at the center of the lot
+
+        // Light and dark patches, so you can see the car move over the asphalt
+        let seed = 7;
+        const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647; // same patches every time
+        for (let i = 0; i < 2500; i++) {
+          const light = random() < 0.6;
+          g.fillStyle = light ? `rgba(255,255,255,${0.02 + random() * 0.03})` : `rgba(0,0,0,${0.05 + random() * 0.08})`;
+          g.beginPath();
+          g.arc((random() - 0.5) * LOT_SIZE, (random() - 0.5) * LOT_SIZE, 0.4 + random() * 2.5, 0, 2 * Math.PI);
+          g.fill();
+        }
+
+        // Parking stalls along the top and bottom
+        g.strokeStyle = "rgba(255,255,255,0.4)";
+        g.lineWidth = 0.15;
+        for (const rowY of [-132, 127]) {
+          for (let x = -120; x <= 120; x += 2.7) {
+            g.beginPath();
+            g.moveTo(x, rowY);
+            g.lineTo(x, rowY + 5);
+            g.stroke();
+          }
+        }
+
+        // Painted donut circle and start box
+        g.beginPath();
+        g.arc(-60, -40, 15, 0, 2 * Math.PI);
+        g.stroke();
+        g.strokeStyle = "rgba(255,210,80,0.6)";
+        g.strokeRect(START.x - 1.5, START.y - 3, 3, 6);
+
+        // Fence
+        g.strokeStyle = "#8a8f96";
+        g.lineWidth = 0.6;
+        g.strokeRect(-LOT_SIZE / 2 + 0.3, -LOT_SIZE / 2 + 0.3, LOT_SIZE - 0.6, LOT_SIZE - 0.6);
+        g.restore();
+      }
+
+      // Each tire leaves a mark while it slides; marks are drawn onto the ground and stay
+      function markSkids(input) {
+        const forwardX = Math.sin(car.heading);
+        const forwardY = -Math.cos(car.heading);
+        const halfTrack = CAR.width / 2 - 0.2;
+        const moving = Math.hypot(car.vx, car.vy) > 1;
+        const frontSliding = moving && Math.abs(car.front.slip) > 0.15;
+        const rearSliding = moving && (Math.abs(car.rear.slip) > 0.12 || car.wheelspin || input.handbrake);
+        const tires = [
+          [CAR.toFront, -halfTrack, frontSliding],
+          [CAR.toFront, halfTrack, frontSliding],
+          [-CAR.toRear, -halfTrack, rearSliding],
+          [-CAR.toRear, halfTrack, rearSliding],
+        ];
+        tires.forEach(([along, across, sliding], i) => {
+          const x = car.x + forwardX * along - forwardY * across;
+          const y = car.y + forwardY * along + forwardX * across;
+          const last = lastTirePositions[i];
+          if (sliding && last) {
+            groundCtx.strokeStyle = "rgba(12,12,12,0.35)";
+            groundCtx.lineWidth = 0.25 * SCALE;
+            groundCtx.lineCap = "round";
+            groundCtx.beginPath();
+            groundCtx.moveTo((last.x + LOT_SIZE / 2) * SCALE, (last.y + LOT_SIZE / 2) * SCALE);
+            groundCtx.lineTo((x + LOT_SIZE / 2) * SCALE, (y + LOT_SIZE / 2) * SCALE);
+            groundCtx.stroke();
+          }
+          lastTirePositions[i] = sliding ? { x, y } : null;
+        });
+      }
+
+      // ---- Drawing ----
+      function fitCanvas() {
+        view.width = innerWidth * devicePixelRatio;
+        view.height = innerHeight * devicePixelRatio;
+        view.style.width = innerWidth + "px";
+        view.style.height = innerHeight + "px";
+      }
+
+      function moveCamera(dt) {
+        // Look ahead of the car, in the direction it's moving
+        const k = Math.min(1, 3 * dt);
+        camera.x += (car.x + car.vx * 0.5 - camera.x) * k;
+        camera.y += (car.y + car.vy * 0.5 - camera.y) * k;
+      }
+
+      function draw() {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.fillStyle = "#1a1c1e";
+        ctx.fillRect(0, 0, view.width, view.height);
+        const zoom = SCALE * devicePixelRatio;
+        ctx.setTransform(zoom, 0, 0, zoom, view.width / 2 - camera.x * zoom, view.height / 2 - camera.y * zoom); // draw in meters
+        ctx.drawImage(ground, -LOT_SIZE / 2, -LOT_SIZE / 2, LOT_SIZE, LOT_SIZE);
+
+        for (const cone of cones) {
+          ctx.fillStyle = cone.knocked ? "#b65a1e" : "#ff7a1a";
+          ctx.beginPath();
+          ctx.arc(cone.x, cone.y, CONE_RADIUS, 0, 2 * Math.PI);
+          ctx.fill();
+          ctx.fillStyle = "#fff";
+          ctx.beginPath();
+          ctx.arc(cone.x, cone.y, CONE_RADIUS * 0.4, 0, 2 * Math.PI);
+          ctx.fill();
+        }
+
+        drawCar();
+      }
+
+      function drawCar() {
+        const front = -(CAR.toFront + 0.9); // the body reaches 0.9 m past the front axle
+        ctx.save();
+        ctx.translate(car.x, car.y);
+        ctx.rotate(car.heading); // the car points up (-y) in its own drawing
+
+        ctx.fillStyle = "#111";
+        for (const [x, y, steered] of [
+          [-CAR.width / 2 + 0.1, -CAR.toFront, true],
+          [CAR.width / 2 - 0.1, -CAR.toFront, true],
+          [-CAR.width / 2 + 0.1, CAR.toRear, false],
+          [CAR.width / 2 - 0.1, CAR.toRear, false],
+        ]) {
+          ctx.save();
+          ctx.translate(x, y);
+          if (steered) ctx.rotate(car.steerAngle);
+          ctx.fillRect(-0.15, -0.35, 0.3, 0.7);
+          ctx.restore();
+        }
+
+        ctx.fillStyle = "#2ec4b6"; // body
+        ctx.beginPath();
+        ctx.roundRect(-CAR.width / 2 + 0.15, front, CAR.width - 0.3, CAR.length, 0.45);
+        ctx.fill();
+        ctx.fillStyle = "#123047"; // windshield and rear window
+        ctx.fillRect(-0.6, front + 1.3, 1.2, 0.6);
+        ctx.fillRect(-0.55, front + 3.2, 1.1, 0.35);
+        ctx.fillStyle = "#f4f1de"; // stripe and headlights
+        ctx.fillRect(-0.12, front + 0.1, 0.24, CAR.length - 0.2);
+        ctx.fillRect(-0.7, front, 0.35, 0.12);
+        ctx.fillRect(0.35, front, 0.35, 0.12);
+        ctx.restore();
+      }
+
+      function showHud(force) {
+        const forwardX = Math.sin(car.heading);
+        const forwardY = -Math.cos(car.heading);
+        const u = car.vx * forwardX + car.vy * forwardY;
+        const v = car.vx * -forwardY + car.vy * forwardX;
+        const speed = Math.hypot(car.vx, car.vy);
+        $("speed").textContent = Math.round(speed * 3.6);
+        // Drift angle: between where the car points and where it's going
+        $("drift").textContent = speed > 3 ? Math.round((Math.abs(Math.atan2(v, Math.abs(u))) * 180) / Math.PI) : 0;
+        $("force").textContent = force;
+        $("power").textContent = wheel.power ?? "–";
+      }
+
+      // ---- Log ----
+      // The last 60 seconds, one row per frame, saved as a CSV file for checking the force
+      // feedback: what the game asked for (force_sent) next to what the motor got (motor_power)
+      const LOG_SECONDS = 60;
+      const LOG_COLUMNS = [
+        "time_s", "speed_kmh", "steer", "throttle", "brake", "handbrake",
+        "front_slip_deg", "rear_slip_deg", "drift_deg", "force_sent", "motor_power",
+      ];
+      const log = [];
+      const degrees = (radians) => ((radians * 180) / Math.PI).toFixed(1);
+
+      function record(now, input, force) {
+        const forwardX = Math.sin(car.heading);
+        const forwardY = -Math.cos(car.heading);
+        const u = car.vx * forwardX + car.vy * forwardY;
+        const v = car.vx * -forwardY + car.vy * forwardX;
+        const speed = Math.hypot(car.vx, car.vy);
+        log.push([
+          (now / 1000).toFixed(3),
+          (speed * 3.6).toFixed(1),
+          Math.round(input.steer * 1000),
+          input.throttle.toFixed(2),
+          input.brake ? 1 : 0,
+          input.handbrake ? 1 : 0,
+          degrees(car.front.slip),
+          degrees(car.rear.slip),
+          speed > 3 ? degrees(Math.atan2(v, Math.abs(u))) : 0,
+          force,
+          wheel.power ?? "",
+        ]);
+        while (log.length > 0 && now / 1000 - log[0][0] > LOG_SECONDS) log.shift();
+      }
+
+      function saveLog() {
+        const text = [LOG_COLUMNS, ...log].map((row) => row.join(",")).join("\n") + "\n";
+        const date = new Date();
+        const pad = (number) => String(number).padStart(2, "0");
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(new Blob([text], { type: "text/csv" }));
+        link.download =
+          `drift-log-${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}-` +
+          `${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}.csv`;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      }
+
+      // ---- Main loop ----
+      let last = performance.now();
+      let leftover = 0; // time not yet simulated
+
+      function frame(now) {
+        const dt = Math.min(0.1, (now - last) / 1000);
+        last = now;
+        const input = readInput(dt);
+        leftover += dt;
+        while (leftover >= STEP) {
+          stepCar(input, STEP);
+          stepCones(STEP);
+          leftover -= STEP;
+        }
+        markSkids(input);
+        const force = Math.round(steeringForce());
+        wheel.setForce(force);
+        moveCamera(dt);
+        draw();
+        showHud(force);
+        record(now, input, force);
+        $("connect").hidden = wheel.connected;
+        requestAnimationFrame(frame);
+      }
+
+      wheel.onStatus = (text) => ($("status").textContent = text);
+      $("connect").addEventListener("click", (event) => {
+        event.target.blur(); // so Space (handbrake) doesn't click it again
+        wheel.connect();
+      });
+      $("save-log").addEventListener("click", (event) => {
+        event.target.blur(); // so Space (handbrake) doesn't click it again
+        saveLog();
+      });
+      for (const id of ["ffb", "slide-weight", "centering"]) {
+        $(id).addEventListener("input", () => ($(id + "-value").textContent = $(id).value));
+      }
+      addEventListener("resize", fitCanvas);
+
+      fitCanvas();
+      paintLot();
+      resetAll();
+      requestAnimationFrame(frame);
+    </script>
+  </body>
+</html>
