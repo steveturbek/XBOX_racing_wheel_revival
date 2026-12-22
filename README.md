@@ -4,6 +4,10 @@ Revive a 2006 XBOX 360 racing wheel (WRW01 or WRW02, not confirmed) as a game co
 
 Control logic via **Raspberry Pi Pico** (RP2040) running CircuitPython, talking to a Chrome web game over Web Serial (USB gamepad mode later, if it matters). Power device with 12v wall plug, control motor with L298N H bridge
 
+<img src="images/xbox_steeering_wheel_WRW02.jpg" width="400" alt="Xbox 360 Wireless Racing Wheel">
+
+_The wheel (reference photo)_
+
 # Project PLan
 
 - Evaluate parts, only proceed with parts on hand.
@@ -140,7 +144,13 @@ Open in Chrome (double-clicking the file works). An original top-down drift game
 
 The board in the wheel's hub: D-pad, ABXY, the rumble motors, and a ribbon to the center buttons. It reaches the base through a 6-wire harness in the steering shaft, plugged into J3. The base board is gone (it never powered on), so the hub board can only be tested from J3.
 
-Photos: [the wheel](images/xbox_steeering_wheel_WRW02.jpg) (reference photo), [hub board](images/steering_wheel_board.jpeg), [hub board back](images/steering_wheel_board_back.jpeg), [button board](images/XBOX_bUttons_board.jpeg) ([2](images/XBOX_buttons_PCB.jpg)), [old base board](images/base_board.jpeg), [base without the wheel](images/base_unit_without_wheel.jpeg)
+<img src="images/steering_wheel_board.jpeg" width="400" alt="Hub board, front"> <img src="images/steering_wheel_board_back.jpeg" width="400" alt="Hub board, back">
+
+_Hub board, front and back_
+
+<img src="images/base_board.jpeg" width="400" alt="The original base board"> <img src="images/base_unit_without_wheel.jpeg" width="400" alt="The base without the wheel">
+
+_The original base board (now gone), and the base without the wheel, with the harness plug coming out of the steering shaft_
 
 - **U1**: a 28-pin Microsoft custom chip marked "XBOX X8131930030743KM18" (part X813193; 0743 is likely a date code, late 2007). No public datasheet
 - **Buttons**: carbon pads K1–K9 on the back (the D-pad and ABXY diamonds); tact switches SW1/SW2, possibly the paddle shifters (not checked)
@@ -168,6 +178,10 @@ Fluke 77 at the harness's free end, harness plugged into J3, diode test unless n
 ### Button board (10-wire ribbon)
 
 The center buttons (BACK, Xbox, START, pads K1–K3) and the four player lights D1–D4 around the Xbox button. Measured with the ribbon connected to the hub board.
+
+<img src="images/XBOX_buttons_PCB.jpg" width="400" alt="Button board, front: pads K1–K3, LEDs D1–D4"> <img src="images/XBOX_bUttons_board.jpeg" width="400" alt="Button board, back">
+
+_Button board, front (pads K1–K3, LEDs D1–D4, test pads TP1–TP10) and back (PCB# X812819-001, © 2007 Microsoft)_
 
 | Ribbon pin | Role                    | Readings |
 | ---------- | ----------------------- | -------- |
