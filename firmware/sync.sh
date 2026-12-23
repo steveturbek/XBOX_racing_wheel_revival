@@ -11,6 +11,6 @@ if [ ! -d "$DRIVE" ]; then
 fi
 
 # -X skips macOS extended attributes, so no ._ files land on the drive
-cp -X "$HERE/boot.py" "$HERE/code.py" "$DRIVE/"
+cp -X "$HERE"/*.py "$DRIVE/"
 sync
-echo "Copied boot.py and code.py to $DRIVE"
+echo "Copied $(cd "$HERE" && echo *.py) to $DRIVE"

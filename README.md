@@ -21,6 +21,8 @@ _The wheel (reference photo)_
 
 ## Log
 
+- **Button presses show in U1's registers** (`firmware/hub_read.py`): U1 keeps a pointer to the next byte it sends, which moves on with each byte read, so plain reads return a different stretch every time (random-looking bytes, blocks of 00 and ff, the text "701"). Writing 0 first, the register to start from, then reading 256 bytes returns the same stretch each time. Holding a button sets a bit in register 10 or 11, and the same bit in register 13. Registers 9a–9f flicker for one read (about 60 ms) while a press is handled, sometimes holding a copy of a button bit: likely U1's working memory, so U1 may be a small microcontroller whose memory the bus can read. Next, `firmware/hub_map.py` names each button in turn and records its register and bit
+- **Hub board answers on I2C at address 0x2C**: powered at 3.0 V from the bench supply (draw under the supply's 10 mA display step, no LEDs). Listening with `firmware/hub_watch.py`: U1 sends nothing on its own, even with buttons pressed; it waits to be asked. `firmware/hub_scan.py` (software I2C, 100 kHz) found it at 0x2C with yellow as clock and green as data, white low or high. On the way: a 0 V reading on green was taken with the hub off (the pull-ups need the hub's power), and a wire connected at one end only picks up 60 Hz hum (pulses up to about 8.5 ms, half a cycle)
 - **Steering wheel hub board, J3 mapped** with the multimeter, harness plugged into J3 (the base board is gone): red is power, yellow and green a two-wire bus with 10 kΩ pull-ups, white a chip signal, both blacks ground. The rumble motors run off red, switched to ground by Q1/Q2. The button board has four LEDs on a shared + side and three buttons. Details under [Steering wheel hub board](#steering-wheel-hub-board). Two early readings were wrong: a probe that missed pin 6's contact (OL, so the blacks looked separate), and J3's pins counted from the wrong end. Naming wires by color avoids the second
 - **Steering curve** (`steerCurve` 0.6 in `drift.html`): the car spun out too easily. The wheel turns 270° lock to lock and the front wheels ±35°, about 4× quicker than a real car near center. In the logged spin, 33° of wheel at 55 km/h turned the front wheels 8.4° (a real car: about 2°), more than the tires could grip, and with full gas the rear gave up first. The curve turns the front wheels less over the first part of the wheel's travel (40% as much near center) and keeps full lock for counter-steer. Replaying the logged steering and gas: rear slip 3° instead of 22°, no spin. It also lowers the force when the wheel moves near center, from about 840% spring to 350%. Other changes that stopped the spin in the replay: rear grip 1.3, engine 3000 N, or gas at 60%, the last two mostly by going slower
 - **In a spin the wheel pulls to full counter-lock**: accurate. In a slide the front wheels steer themselves toward where the car is going; in a spin that's past the 35° lock, so the wheel goes to full lock, as in a real car. In the log: steering right at 50 km/h with full gas, the rear slid out and force −700 pulled the wheel to −829. When the rear gripped again the car snapped back and the force flipped to +1142
@@ -47,6 +49,7 @@ _The wheel (reference photo)_
 - Original Pico (RP2040, silkscreen "©2020", no wireless). Verified working: BOOTSEL mounts the `RPI-RP2` drive (UF2 Bootloader v3.0) and the official blink UF2 runs
 - **Why the Pico**: it's the only board on hand with native USB, which is required to show up as a USB gamepad. The others (Uno R3, Nano clone, ESP8266, ESP32) only have USB-to-serial chips
 - **Programming**: CircuitPython, edited in VS Code. The `CIRCUITPY` drive reloads on save; the source of truth is `firmware/` in this repo, copied to the drive
+- **Serial console** (the REPL, where `print()` goes): `ls /dev/tty.usbmodem*` lists two ports; the console is the lower number. `screen /dev/tty.usbmodem2101 115200`, Ctrl+C stops `code.py`, Ctrl+D restarts it; leave `screen` with Ctrl+A, K, Y. Test scripts in `firmware/` run from there with `import`, e.g. `import hub_scan`. `sync.sh` copies every `.py`
 - **3.3V logic**: power the pots from `3V3(OUT)`, never 5V. 5V on an input pin can damage the RP2040
 
 - **Bluetooth later**: port to the Adafruit ESP32 Feather V2 (Bluetooth LE gamepad, built-in LiPo charger) or a Pico 2 W. Keep the firmware split into a hardware layer (inputs, motors) and a connection layer (Web Serial now, USB gamepad or Bluetooth later) so a port only swaps the connection layer
@@ -67,8 +70,14 @@ _The wheel (reference photo)_
 | L298N IN2 (direction, force)   | GP15 (pin 20), PWM                            |
 | FFB motor power wires          | L298N OUT1 / OUT2                             |
 | FFB motor case (green wire)    | L298N GND, not the Pico's AGND                |
-| Rumble motors                  | TBD                                           |
+| Hub board I2C clock (yellow)   | GP4 (pin 6)                                   |
+| Hub board I2C data (green)     | GP5 (pin 7)                                   |
+| Hub board ground (black)       | GND (pin 8)                                   |
+| Hub board power (red)          | bench supply 3.0 V, current limit on          |
+| Rumble motors                  | on the hub board, switched by U1 (Q1/Q2)      |
 | Onboard LED                    | GP25                                          |
+
+The hub test scripts use software I2C (`bitbangio`), because the Pico's hardware I2C on these pins needs data on GP4 and clock on GP5, the reverse of the wiring. For the final firmware, swap the two wires and use `busio.I2C(board.GP5, board.GP4)` (clock, data).
 
 The three pots use all three usable analog pins, so there's no spare. Anything else analog (e.g. motor current sensing) would need an external ADC.
 
@@ -168,16 +177,16 @@ _J3, pin 1 (red, power) next to L1. The silkscreen marks 6 and 1_
 | Pin | Color  | Role                                | Readings |
 | --- | ------ | ----------------------------------- | -------- |
 | 1   | Red    | Power, for U1 and the rumble motors | Next to L1, a ferrite feeding C10/C11. From ground 0.38–0.47 V, the other way 1.6 V. Wired straight to the + pin of J2 and J4 |
-| 2   | Yellow | Bus line, 10 kΩ pull-up to red      | 10 kΩ to red both ways (Ω mode). 0.68 V from ground, no diode into red |
-| 3   | Green  | Bus line, 10 kΩ pull-up to red      | Same as yellow |
-| 4   | White  | U1 signal                           | 0.68 V from ground, 0.79 V into red |
+| 2   | Yellow | I2C clock (SCL), 10 kΩ pull-up to red | 10 kΩ to red both ways (Ω mode). 0.68 V from ground, no diode into red |
+| 3   | Green  | I2C data (SDA), 10 kΩ pull-up to red  | Same as yellow |
+| 4   | White  | Input to U1, purpose unknown        | 0.68 V from ground, 0.79 V into red. Powered: nothing drives it, and U1 answers on I2C with it low or high |
 | 5   | Black  | Ground                              | 0.68 V into yellow, green and white |
 | 6   | Black  | Ground, joined to pin 5             | Beeps to pin 5; same readings to red as pin 5 |
 
 - **Reading the diode test**: the red probe is +. Each chip pin has a protection diode from ground up to the pin and another from the pin up to power, so from ground each chip pin reads one diode drop (0.4–0.8 V) and from power the reverse. A chip's ground to its power reads low one way (an internal diode) and higher the other (the meter partly powers the chip). A resistor reads the same both ways. OL can also mean the probe isn't touching: before trusting an OL, touch a point you know is connected
-- **Yellow and green look like a two-wire bus**, clock and data. They're "open drain" lines: either chip pulls the line low, and a resistor pulls it back high. A diode from ground, none into power, and a pull-up is that pattern. I2C is the common one; not confirmed. R13/R14 near J3 may be the pull-ups
+- **Yellow and green look like a two-wire bus**, clock and data. They're "open drain" lines: either chip pulls the line low, and a resistor pulls it back high. A diode from ground, none into power, and a pull-up is that pattern. Confirmed I2C: U1 answers at address 0x2C, yellow the clock, green the data. R13/R14 near J3 may be the pull-ups
 - **Rumble**: each motor's + side (right pin of J2/J4, red motor wire) is on pin 1. The − side (black motor wire) goes to Q1 or Q2, which switch it to ground, with D7 or D8 back to pin 1. The motor is a coil, and when the switch turns off the diode carries its current instead of a voltage spike. U1 probably drives Q1/Q2, so rumble commands would come over the bus, and button states the other way
-- **Supply voltage**: not known. Pin 1 feeds U1 and the motors, and the wheel ran on AA batteries, so likely about 3 V. 3.3 V is the first try
+- **Supply voltage**: not known for certain. Pin 1 feeds U1 and the motors, and the wheel ran on AA batteries, so likely about 3 V. Runs at 3.0 V from the bench supply, drawing under 10 mA with the LEDs off. The Pico's 3V3 could power U1 and the LEDs, but not the rumble motors, which share pin 1: with the motors plugged in, power the hub from the bench supply with the current limit on
 
 ### Button board (10-wire ribbon)
 
@@ -189,21 +198,18 @@ _Button board, front (pads K1–K3, LEDs D1–D4, test pads TP1–TP10) and back
 
 | Ribbon pin | Role                    | Readings |
 | ---------- | ----------------------- | -------- |
-| 1          | LEDs' shared + side     | Red probe here lights one LED for each of pins 2–5; probes swapped, OL. 1.9 V to pin 10, no light. Not wired straight to red: about 0.8 V from red and 0.2 V the other way, both drifting, so a part sits between, possibly a switch |
+| 1          | LEDs' shared + side     | Red probe here lights one LED for each of pins 2–5; probes swapped, OL. 1.9 V to pin 10, no light. Not wired straight to red: about 0.8 V from red and 0.2 V the other way, both drifting, so a part sits between. Powered, with the LEDs off: 2.9 V, the same as red, so the LEDs' power is on. U1 lights an LED by pulling its − side low |
 | 2–5        | One LED each, − side    | |
 | 6          | Start                   | Pads on 6 and 10; 0.01 with the pads bridged |
 | 7          | Xbox                    | Pads on 7 and 10 |
 | 8          | Back                    | Pads on 8 and 9 |
-| 9          | Back's other side       | Not traced yet |
+| 9          | Back's other side       | Beeps only to one side of the Back pad: not ground, not a J3 wire. Likely a U1 pin, so Back sits between two chip pins (a matrix: U1 drives one side low and reads the other) |
 | 10         | Ground                  | Beeps to both J3 grounds; 0.67 V to yellow, green and white, 0.47 V to red |
 
 ### Open
 
-- Button-board pin 1: what sits between it and red. At power-on, measure DC volts on pin 1: about 3.3 V all the time means the LEDs' power is always on; 0 V until an LED lights means U1 switches it
-- Button-board pin 9: where Back's other side goes
-- Xbox and Back: check each reads about 0 with its pads bridged
 - Whether SW1/SW2 are the paddle shifters
-- **Power-on test**: 3.3 V on red from the bench supply, current limit about 30 mA, motors unplugged. Watch yellow, green and white from the Pico: a clock coming from U1 means U1 runs the bus; quiet lines mean U1 waits to be asked, so try an I2C address scan. Turn the 12V off while probe scripts run, since they don't hold the L298N's ENA low
+- **Map the buttons** (`firmware/hub_map.py`): names each button in turn and records its register and bit. Then the LEDs and rumble, which need writes. Turn the 12V off while test scripts run, since they don't hold the L298N's ENA low
 
 ## Force feedback protocol — already reverse engineered
 
@@ -260,4 +266,4 @@ No need to reverse-engineer the Microsoft/Atmel chips from scratch — prior wor
 6. Read the pots and buttons in `code.py`, calibrate, and send them as JSON lines; the test page shows live steering. Steering ✓ done: calibrated, reads −1000 / 0 / 1000
 7. Design/build a separate motor driver circuit (H-bridge for FFB motor, simple transistor driver for haptics) informed by the X360TrueWireless protocol notes
 8. Add browser → Pico force commands with the safety rules (watchdog, power cap, end stops); build the drift game and its force feedback. Force commands and safety rules ✓ done on the test page. Drift game: `web/drift.html`, tried with the wheel; force feel and steering tuned from game logs
-9. Buttons: the wheel's buttons go through the hub board's chip (U1) and a 6-wire harness, too few wires for one per button. Plan: power the hub board and read its bus. J3 pinout ✓ done, see [Steering wheel hub board](#steering-wheel-hub-board)
+9. Buttons: the wheel's buttons go through the hub board's chip (U1) and a 6-wire harness, too few wires for one per button, so the Pico reads U1 over I2C instead. J3 pinout ✓ done; U1 answers at 0x2C ✓; button presses show in registers 10 and 11 ✓; next, map each button. See [Steering wheel hub board](#steering-wheel-hub-board)
